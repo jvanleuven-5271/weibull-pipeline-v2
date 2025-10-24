@@ -1,0 +1,102 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Rapp.history
+.Ruserdata
+*_cache/
+*_files/
+*.Rproj
+
+# RStudio
+.Rproj.user
+
+# renv
+renv/library/
+renv/local/
+renv/staging/
+
+# Quarto
+/.quarto/
+_site/
+_freeze/
+*.html
+!reports/*.html
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+ENV/
+env/
+.ipynb_checkpoints/
+*.egg-info/
+dist/
+build/
+
+# Outputs (adjust based on needs)
+outputs/*.csv
+outputs/*.png
+outputs/*.pdf
+!outputs/figures/.gitkeep
+!outputs/tables/.gitkeep
+!outputs/models/.gitkeep
+
+# Logs
+logs/*.log
+*.log
+
+# Data (consider tracking raw data separately)
+data/raw/*.csv
+data/raw/*.xlsx
+data/processed/*.csv
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/external/.gitkeep
+
+# System
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Temporary files
+*.tmp
+*.bak
+*.backup
+~$*
+
+# Secrets and credentials
+*.env
+.env.local
+credentials.yml
+secrets.yml
+*.key
+*.pem
+
+# Large files
+*.rds
+*.RData
+# Uncomment if you want to track model files
+# !outputs/models/*.rds
+
+# Documentation builds
+docs/_build/
+site/
+
+**/*.quarto_ipynb

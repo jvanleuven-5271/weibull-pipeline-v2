@@ -1,0 +1,717 @@
+---
+title: "Step 07 - Calibration and Validation"
+author: "Jason van Leuven"
+date: "2025-10-25"
+format: pdf
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Step 07 — Calibration & Validation
+
+# 1. Introduction
+
+## 1.1 Goals
+
+We calibrate Weibull parameters for (i) wound closure and (ii) bacterial clearance so model predictions match your chosen targets (e.g., median $t_{50}, t_{90}$, or weekly transition rates) and then validate against held-out data (KM curves, cohort summaries).
+
+## 2. Theoretical basis
+
+#### 2.1 Weibull survival, hazard, and CDF
+
+For scale $\lambda>0$ and shape $k>0$:
+
+$$
+S(t) \;=\; \Pr(T>t) \;=\; \exp\!\left[-\left(\frac{t}{\lambda}\right)^{k}\right],\qquad
+F(t)=1-S(t)=1-\exp\!\left[-\left(\frac{t}{\lambda}\right)^{k}\right].
+$$
+
+$$
+h(t) \;=\; \frac{f(t)}{S(t)} \;=\; \frac{k}{\lambda}\left(\frac{t}{\lambda}\right)^{k-1},
+\qquad
+H(t)=\int_0^t h(u)\,du=\left(\frac{t}{\lambda}\right)^{k}.
+$$
+
+Medians and other quantiles:
+
+$$
+t_p = \lambda\,\big[-\ln(1-p)\big]^{1/k},
+\qquad
+\text{so }\;
+\lambda = \frac{t_{0.5}}{(\ln 2)^{1/k}}.
+$$ {#eq-weibull-quantiles}
+
+#### 2.2 Weekly transition probabilities (discrete-time)
+
+If weeks are $w=1,2,\dots$ (with unit = 1 week), the probability of transitioning during week w given survival to the start of the week is
+
+$$
+p_w \;=\; \Pr\big(w-1 < T \le w \,\big|\, T>w-1\big)
+\;=\; 1 - \frac{S(w)}{S(w-1)}
+\;=\; 1 - \exp\!\left\{-\Big[\Big(\tfrac{w}{\lambda}\Big)^k - \Big(\tfrac{w-1}{\lambda}\Big)^k\Big]\right\}.
+$$ {#eq-weekly-transition}
+
+The implied cumulative by week w is $F(w)=1-\exp!{-(w/\lambda)^k}$.
+
+## 3. Calibration Targets and Objectives
+
+Let $\theta=(\lambda,k)$. You can calibrate using any combination of:
+
+#### 3.1 Quantile matching (e.g., $t_{50}, t_{90}$)
+
+Given targets $t_{50}^{}$ and $t_{90}^{}$, minimize a weighted least-squares objective:
+
+$$
+\min_{\lambda>0,\;k>0}\;
+\underbrace{\omega_{50}\,\big[t_{50}(\lambda,k)-t_{50}^{\ast}\big]^2}_{\text{median match}}
+\;+\;
+\underbrace{\omega_{90}\,\big[t_{90}(\lambda,k)-t_{90}^{\ast}\big]^2}_{\text{tail match}}
+\;+\;
+\eta\,\big(k-k_0\big)^2
+\tag{1}
+$$ {#eq-weighted least squares}
+
+Optionally multi-arm (treatment groups g) with shared k and arm-specific $\lambda_g$:
+
+$$
+\min_{\{\lambda_g\},\,k>0}\;
+\sum_{g}
+\Big(
+\omega_{50,g}\,\big[t_{50}(\lambda_g,k)-t_{50,g}^{\ast}\big]^2
++
+\omega_{90,g}\,\big[t_{90}(\lambda_g,k)-t_{90,g}^{\ast}\big]^2
+\Big)
+\;+\;
+\eta\,\big(k-k_0\big)^2
+\tag{2}
+$$ {#eq-multiarm}
+
+(The ridge term $\eta(\cdot)^2$ stabilizes k around a prior guess $k_0$.)
+
+#### 3.2 Weekly transition matching
+
+Given weekly targets $p_w^{*}$ for weeks w$\in \mathcal{W}$, use either squared error
+
+$$
+\min_{\lambda,k>0} \;\sum_{w\in\mathcal{W}} \omega_w\,[p_w(\theta)-p_w^{*}]^2,
+$$
+
+or a binomial likelihood if you have counts $y_w \sim \mathrm{Binom}(n_w,p_w)$:
+
+$$
+\max_{\lambda,\,k>0}\;
+\sum_{w\in\mathcal{W}}
+\bigg[
+y_w \log p_w(\theta)
++ (n_w - y_w)\log\!\big(1 - p_w(\theta)\big)
+\bigg].
+$$
+
+#### 3.3 Joint objective (quantiles + transitions)
+
+$$
+\min_{\lambda,k>0}\;
+\alpha \sum_{p\in \{0.5,0.9\}}\omega_p\,[t_p(\theta)-t_p^{}]^2
+\;+\;
+(1-\alpha)\sum_{w\in\mathcal{W}}\omega_w\,[p_w(\theta)-p_w^{}]^2.
+$$
+
+Set $\alpha\in[0,1]$ to tilt toward quantiles or weekly shape.
+
+## 4. Mouse to Human Scaling Hooks
+
+If you carry a pre-estimated mouse pair ($\lambda_m,k_m$) and a scaling factor s (time-stretch), a simple mapping is
+
+$\lambda_h \;=\; s\,\lambda_m, \qquad k_h \;=\; k_m$.
+
+You can calibrate s by matching human $t_{50}^{*}$:
+
+$s = \frac{t_{50}^{*}}{t_{50}(\lambda_m,k_m)}$.
+
+Then refine ($\lambda,k_h$*) with the joint objective above to hit human* $t{90}^{}$ and weekly $p_w^{}$.
+
+## 5. Validation Metrics
+
+-   KM overlays: plot empirical KM $\hat S(t)$ vs. model $S(t;\hat\theta)$.
+
+-   Median error: $\Delta t_{50}=t_{50}(\hat\theta)-t_{50}^{*}$; similarly $t_{90}$.
+
+-   Weekly calibration: RMSE over weeks $\sqrt{\frac1{|\mathcal{W}|}\sum_w (p_w(\hat\theta)-p_w^{*})^2}$.
+
+-   Brier score (discrete weeks) $\text{BS}=\frac1{|\mathcal{W}|}\sum_w \big(\mathbb{1}\{T\le w\}-F(w;\hat\theta)\big)^2$.
+
+-   Concordance (optional): if you have individual-level times, report c-index.
+
+## 6. Practical Fitting Notes
+
+-   Re-parameterise $\lambda=\exp(\beta), k=\exp(\gamma)$ to keep positivity and use unconstrained optimisers (e.g., $optim(method="BFGS")$).
+
+-   Start k near 1 (exponential-ish); initialise $\lambda$ from target $t_{50}^{}$ via $\lambda \approx t_{50}^{}/(\ln 2)^{1/k}$.
+
+-   If transitions are very peaked, increase weights on weeks near the peak.
+
+-   For multi-arms: share k unless there’s strong evidence of different shapes; it stabilises estimates.
+
+# 7. Implementation (A - I)
+
+# STEP 07A - Setup and Configuration
+
+
+```{r setup_infrastructure}
+# Load V2 Infrastructure
+source("config/paths.R")
+source("src/R/utils.R")
+source("src/R/data_validation.R")
+source("src/R/logging.R")
+
+# Get standardized paths
+paths <- get_project_paths()
+
+# Setup logging
+setup_logging(log_dir = paths$logs, log_level = "INFO")
+
+# Load required packages
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(glue)
+})
+
+log_info("=", paste(rep("=", 69), collapse = ""))
+log_info("Step_07_Calibration")
+log_info("=", paste(rep("=", 69), collapse = ""))
+```
+
+------------------------------------------------------------------------
+
+```{r setup, echo=TRUE}
+#| label: setup
+#| echo: true
+# ---- Step 07: Calibration Setup ----
+# This chunk loads mouse Weibull parameters and human event times,
+# cleans column names, ensures required columns exist,
+# computes group-level medians, and performs safe Weibull fits.
+
+library(dplyr)
+library(readr)
+library(flexsurv)
+library(glue)
+library(tibble)
+library(janitor)
+
+# ---- Load and clean human data ----
+human <- read_csv("data/human_closure_times.csv", show_col_types = FALSE) %>%
+  janitor::clean_names()  # make columns lower_snake_case
+
+# Ensure minimal structure
+if (!"time" %in% names(human)) {
+  stop("❌ 'human_closure_times.csv' must include a column named 'time' with event durations.")
+}
+if (!"status" %in% names(human)) {
+  message("⚠️ No 'status' column detected — assuming all rows are events.")
+  human <- human %>% mutate(status = 1)
+}
+if (!"arm" %in% names(human)) {
+  human <- human %>% mutate(arm = "ALL")
+}
+
+# Remove groups with insufficient variation (avoid flexsurvreg crashes)
+human <- human %>%
+  group_by(arm) %>%
+  filter(length(unique(time)) >= 3) %>%
+  ungroup()
+
+# ---- Load mouse Weibull fits ----
+mouse_par <- read_csv("outputs/weibull_fits_closure.csv", show_col_types = FALSE) %>%
+  filter(converged) %>%
+  mutate(arm = treatment_group) %>%
+  select(cohort, arm, shape, scale)
+
+# Compute mouse-level median (t50)
+mouse_meds <- mouse_par %>%
+  mutate(t50_M = scale * (log(2))^(1 / shape)) %>%
+  select(cohort, arm, shape, scale, t50_M)
+
+# ---- Compute human medians ----
+human_meds <- human %>%
+  group_by(arm) %>%
+  summarise(t50_H = median(time[status == 1], na.rm = TRUE), .groups = "drop")
+
+# ---- Join and calibrate ----
+calib <- human_meds %>%
+  inner_join(mouse_meds, by = "arm") %>%
+  mutate(
+    scale_factor = t50_H / t50_M,
+    k_star = shape,
+    lambda_star = scale * scale_factor
+  )
+
+# ---- Optional: quiet wrapper ----
+quiet <- function(x) { sink(tempfile()); on.exit(sink()); invisible(force(x)) }
+
+# ---- Safe Weibull fit for human data ----
+fit_H <- human %>%
+  group_by(arm) %>%
+  group_modify(~{
+    if (length(unique(.x$time)) < 3) {
+      message(glue("⚠️ Skipping {unique(.x$arm)} (not enough variation for fit)."))
+      return(tibble(k_hat = NA_real_, lambda_hat = NA_real_))
+    }
+    res <- tryCatch({
+      quiet({
+        f <- flexsurvreg(Surv(time, status) ~ 1, dist = "weibull", data = .x)
+      })
+      tibble(
+        k_hat = 1 / f$res["shape", "est"],
+        lambda_hat = exp(f$res["scale", "est"])
+      )
+    }, error = function(e) {
+      message(glue("⚠️ Fit failed for {unique(.x$arm)}: {e$message}"))
+      tibble(k_hat = NA_real_, lambda_hat = NA_real_)
+    })
+    res
+  }) %>%
+  ungroup()
+
+# ---- Merge outputs for reporting ----
+calib_final <- calib %>%
+  left_join(fit_H, by = "arm")
+
+# Optional: preview summary
+print(calib_final)
+
+```
+
+# STEP 07B - Read Weibull Fits and Target Data
+
+```{r read_inputs, echo=TRUE}
+# ===============================================================
+# STEP 07: Calibrate mouse-derived time-to-event to human targets
+# - Supports multiple targets per group (e.g., P50 & P90)
+# - Two modes:
+#     * scale-only     (default; safer)
+#     * scale+shape    (optional; small bounded shape tweak)
+# - Inputs:
+#     * outputs/weibull_fits.csv     (shape/scale per cohort/treatment/event)
+#     * data/human_targets.csv       (targets and weights)
+# - Outputs:
+#     * outputs/calibration/calibrated_params.csv
+#     * outputs/figures/step07_calibration_diagnostics.pdf
+# ===============================================================
+
+library(tidyverse)
+library(janitor)
+library(glue)
+library(readr)
+library(here)
+library(broom)
+
+set.seed(7)
+
+# -------- Configuration toggles --------------------------------
+allow_shape_tweak <- FALSE   # TRUE = fit shape_delta as well as scale_factor
+shape_delta_bounds <- c(-0.5, 0.5)   # bounds on shape change if allowed
+scale_bounds <- c(0.1, 10)           # bounds on scale factor
+min_targets_per_group <- 1           # require at least this many target rows
+# ----------------------------------------------------------------
+
+# Paths
+base_path <- here::here()
+fits_path <- file.path(base_path, "outputs", "weibull_fits.csv")
+targets_path <- file.path(base_path, "data", "human_targets.csv")
+out_dir <- file.path(base_path, "outputs", "calibration")
+fig_dir <- file.path(base_path, "outputs", "figures")
+
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---- Helpers ---------------------------------------------------
+# Percentile function for Weibull(k=shape, lambda=scale):
+# t_p = lambda * (-ln(1-p))^(1/k)  for 0<p<1
+weibull_percentile <- function(p, shape, scale) {
+  ifelse(p <= 0 | p >= 1 | !is.finite(p), NA_real_,
+         scale * (-log1p(-p))^(1/shape))
+}
+
+# Extract the P expressed as decimal from either 'percentile' = 50 or 'p' = 0.5
+norm_p <- function(x) {
+  if (is.null(x)) return(NA_real_)
+  # if it's > 1 assume percent (e.g., 50 -> 0.5), else assume already in (0,1)
+  ifelse(x > 1, x/100, x)
+}
+
+# -------- Read inputs safely -----------------------------------
+if (!file.exists(fits_path)) {
+  stop(glue("Missing '{fits_path}'. Make sure Step 03 created weibull_fits.csv."))
+}
+fits_raw <- read_csv(fits_path, show_col_types = FALSE) |> clean_names()
+
+# Try to find essential columns with forgiving names
+colmap <- list(
+  cohort = c("cohort"),
+  treatment_group = c("treatment_group","treatment","arm"),
+  event = c("event","endpoint","outcome"),           # e.g., "closure" | "clearance"
+  shape = c("shape","k","weibull_k"),
+  scale = c("scale","lambda","weibull_lambda")
+)
+
+find_col <- function(nm, candidates, df) {
+  hit <- intersect(candidates, names(df))
+  if (length(hit) == 0) stop(glue("Column for '{nm}' not found. Searched: {toString(candidates)}"))
+  hit[1]
+}
+# ---- Load calibrated parameters from Step 07 ----
+params <- read_csv("outputs/calibration/calibrated_params.csv", show_col_types = FALSE)
+
+# (Optional) check structure
+glimpse(params)
+
+# Temporary fix: add event column manually (closure only)
+fits_raw <- fits_raw %>% mutate(event = "closure")
+
+nm_cohort   <- find_col("cohort",   colmap$cohort, fits_raw)
+nm_treat    <- find_col("treatment_group", colmap$treatment_group, fits_raw)
+nm_event    <- find_col("event",    colmap$event, fits_raw)
+nm_shape    <- find_col("shape",    colmap$shape, fits_raw)
+nm_scale    <- find_col("scale",    colmap$scale, fits_raw)
+
+fits <- fits_raw |>
+  transmute(
+    cohort = .data[[nm_cohort]],
+    treatment_group = .data[[nm_treat]],
+    event = tolower(.data[[nm_event]]),
+    shape = as.numeric(.data[[nm_shape]]),
+    scale = as.numeric(.data[[nm_scale]])
+  ) |>
+  filter(is.finite(shape), is.finite(scale))
+
+if (!file.exists(targets_path)) {
+  stop(glue("Missing '{targets_path}'. Create it from the template shown below."))
+}
+targets_raw <- read_csv(targets_path, show_col_types = FALSE) |> clean_names()
+
+# Accept either 'percentile' (e.g., 50) or 'p' (e.g., 0.5)
+if (!("percentile" %in% names(targets_raw) || "p" %in% names(targets_raw))) {
+  stop("human_targets.csv must include either a 'percentile' column (e.g., 50) or 'p' (e.g., 0.5).")
+}
+
+targets <- targets_raw %>%
+  mutate(
+    event = tolower(event),
+    cohort = as.character(cohort),
+    treatment_group = as.character(treatment_group),
+    # Handle either 'percentile' or 'p' column safely
+    p = if ("p" %in% names(targets_raw)) p else
+        if ("percentile" %in% names(targets_raw)) percentile else NA_real_,
+    p = norm_p(p),
+    weight = if ("weight" %in% names(targets_raw)) as.numeric(weight) else 1
+  ) %>%
+  filter(is.finite(p), p > 0, p < 1) %>%
+  rename(target_days = target_time)  # make sure your CSV uses 'target_time' not 'target_value'
+
+if (nrow(targets) == 0) stop("No valid target rows found after parsing human_targets.csv.")
+```
+
+# STEP 07C - Prepare Calibration Groups
+
+```{r prepare_calibration_groups, echo=TRUE}
+#| label: prepare_groups
+#| echo: true
+
+# ---- Prepare groups to calibrate ----
+collapse_fits_for_all <- function(df) {
+  df |>
+    summarise(
+      shape = mean(shape, na.rm = TRUE),
+      scale = mean(scale, na.rm = TRUE),
+      n_sources = dplyr::n(),
+      .groups = "drop"
+    )
+}
+
+key <- targets |> distinct(cohort, event, treatment_group)
+
+baseline <- key |>
+  rowwise() |>
+  mutate(
+    base = list({
+      if (identical(.data$treatment_group, "ALL")) {
+        fits |>
+          filter(cohort == .data$cohort, event == .data$event) |>
+          collapse_fits_for_all()
+      } else {
+        fits |>
+          filter(
+            cohort == .data$cohort,
+            event == .data$event,
+            treatment_group == .data$treatment_group
+          )
+      }
+    })
+  ) |>
+  unnest_wider(base, names_sep = "_") |>
+  ungroup()
+
+# ---- Rename base_* to normal columns first ----
+if ("base_shape" %in% names(baseline)) baseline <- baseline |> rename(shape = base_shape)
+if ("base_scale" %in% names(baseline)) baseline <- baseline |> rename(scale = base_scale)
+if ("base_n_sources" %in% names(baseline)) baseline <- baseline |> rename(n_sources = base_n_sources)
+
+# ---- Now flatten any list columns ----
+baseline <- baseline |>
+  mutate(
+    across(where(is.list), ~ purrr::map_chr(., ~ if (length(.x) > 0) as.character(.x[[1]]) else NA_character_)),
+    shape = as.numeric(shape),
+    scale = as.numeric(scale)
+  )
+
+# ---- Identify missing baseline fits ----
+missing_rows <- baseline |>
+  filter(!is.finite(shape) | !is.finite(scale))
+
+if (nrow(missing_rows) > 0) {
+  warning(glue(
+    "⚠️ Some target groups had no matching baseline fits:\n{capture.output(print(missing_rows)) |> paste(collapse = '\n')}"
+  ))
+}
+
+# ---- Proceed to calibration ----
+calib_groups <- baseline |>
+  filter(is.finite(shape), is.finite(scale)) |>
+  inner_join(targets, by = c("cohort", "event", "treatment_group"))
+
+if (nrow(calib_groups) == 0) stop("No calibratable groups (targets x fits intersect is empty).")
+```
+
+# STEP 07D - Define Calibration Routine (scale-only or scale+shape)
+
+```{r define_calibration_function, echo=TRUE}
+
+# -------- Calibration routine ----------------------------------
+calibrate_one <- function(df_group) {
+  # df_group: rows for a single (cohort, event, treatment_group), includes baseline 'shape','scale'
+  if (nrow(df_group) < min_targets_per_group) {
+    return(tibble(
+      scale_factor = NA_real_, shape_delta = NA_real_, loss = NA_real_,
+      n_targets = nrow(df_group)
+    ))
+  }
+
+  k0 <- df_group$shape[1]
+  l0 <- df_group$scale[1]
+  Ps <- df_group$p
+  Ys <- df_group$target_days
+  Ws <- df_group$weight
+
+  loss_scale_only <- function(par) {
+    s <- par[1]
+    pred <- weibull_percentile(Ps, k0, l0 * s)
+    sum(Ws * (pred - Ys)^2, na.rm = TRUE)
+  }
+
+  loss_scale_shape <- function(par) {
+    s <- par[1]
+    kd <- par[2]
+    k  <- pmax(0.2, k0 + kd)  # keep k positive; soft floor
+    pred <- weibull_percentile(Ps, k, l0 * s)
+    sum(Ws * (pred - Ys)^2, na.rm = TRUE)
+  }
+
+  if (!allow_shape_tweak) {
+    fit <- optim(
+      par = c(1.0),
+      fn  = loss_scale_only,
+      method = "L-BFGS-B",
+      lower = scale_bounds[1],
+      upper = scale_bounds[2]
+    )
+    tibble(
+      scale_factor = unname(fit$par[1]),
+      shape_delta  = NA_real_,
+      loss = fit$value,
+      n_targets = nrow(df_group)
+    )
+  } else {
+    fit <- optim(
+      par = c(1.0, 0.0),
+      fn  = loss_scale_shape,
+      method = "L-BFGS-B",
+      lower = c(scale_bounds[1], shape_delta_bounds[1]),
+      upper = c(scale_bounds[2], shape_delta_bounds[2])
+    )
+    tibble(
+      scale_factor = unname(fit$par[1]),
+      shape_delta  = unname(fit$par[2]),
+      loss = fit$value,
+      n_targets = nrow(df_group)
+    )
+  }
+}
+
+calibrated <- calib_groups |>
+  group_by(cohort, event, treatment_group) |>
+  group_modify(~ bind_cols(
+    .x |> slice(1) |> select(shape, scale),    # baseline kept for reference
+    calibrate_one(.x)
+  )) |>
+  ungroup() |>
+  mutate(
+    shape_calibrated = ifelse(is.na(shape_delta), shape, pmax(0.2, shape + shape_delta)),
+    scale_calibrated = scale * ifelse(is.na(scale_factor), 1, scale_factor),
+    notes = ifelse(is.na(shape_delta), "scale-only", "scale+shape")
+  )
+
+# --------- Write outputs ---------------------------------------
+out_csv <- file.path(out_dir, "calibrated_params.csv")
+write_csv(calibrated, out_csv)
+cat(glue("Saved calibrated parameters -> {out_csv}\n"))
+
+# --------- Diagnostic plot -------------------------------------
+# Show targets vs predictions at those percentiles, per group
+diag_points <- calib_groups |>
+  select(cohort, event, treatment_group, p, target_days, weight) |>
+  distinct() |>
+  left_join(
+    calibrated |>
+      select(cohort, event, treatment_group, shape_calibrated, scale_calibrated),
+    by = c("cohort","event","treatment_group")
+  ) |>
+  mutate(pred_days = weibull_percentile(p, shape_calibrated, scale_calibrated),
+         pct = paste0(round(p*100), "%"))
+
+p_diag <-
+  ggplot(diag_points, aes(x = target_days, y = pred_days, size = weight)) +
+  geom_abline(linetype = 2) +
+  geom_point(alpha = 0.85) +
+  facet_grid(event ~ cohort + treatment_group, scales = "free") +
+  labs(
+    x = "Human target (days)",
+    y = "Predicted (calibrated) days",
+    title = "Step 07 Calibration Diagnostics",
+    subtitle = if (allow_shape_tweak) "Mode: scale + shape tweak" else "Mode: scale-only"
+  ) +
+  scale_size_continuous(name = "Weight") +
+  theme_minimal(base_size = 12)
+
+diag_pdf <- file.path(fig_dir, "step07_calibration_diagnostics.pdf")
+ggsave(diag_pdf, p_diag, width = 10, height = 7)
+cat(glue("Saved diagnostics plot -> {diag_pdf}\n"))
+
+# Console summary
+calibrated |>
+  arrange(cohort, event, treatment_group) |>
+  select(cohort, event, treatment_group, notes, shape, scale, shape_calibrated, scale_calibrated,
+         scale_factor, shape_delta, loss, n_targets) |>
+  knitr::kable()
+
+```
+
+# STEP 07E - Execute Calibration Across Cohorts and Treatments
+
+```{r run_calibration, echo=TRUE}
+#| eval: false
+# ===============================================================
+# Chunk 5: run_calibration
+# ===============================================================
+# Run calibration endpoint-by-endpoint
+# ===============================================================
+
+# ---- Create long-format targets for Step 08 / run_calibration ----
+targets_long <- targets %>%
+  rename(endpoint = event) %>%
+  mutate(endpoint = tolower(endpoint))
+
+# ---- Align params column names and join ----
+cal_input <- params %>%
+  rename(endpoint = event) %>%     # align naming with targets_long
+  inner_join(
+    targets_long,
+    by = c("cohort", "treatment_group", "endpoint")
+  )
+
+if (nrow(cal_input) == 0) {
+  stop("No overlap between params and targets (check cohort/treatment/endpoint names).")
+}
+
+# ---- Run calibration ----
+calibrated <- cal_input %>%
+  rowwise() %>%
+  mutate(res = list(calibrate_one(shape, scale, target_days))) %>%  # key fix: use correct variable names
+  unnest(res) %>%
+  mutate(
+    median_init = weibull_percentile(0.5, shape, scale),
+    median_cal  = weibull_percentile(0.5, shape_calibrated, scale_calibrated)
+  ) %>%
+  ungroup()
+
+# ---- Save outputs ----
+readr::write_csv(calibrated, file.path(out_dir, "calibrated_params.csv"))
+
+# ---- Summary table for report ----
+cal_summary <- calibrated %>%
+  transmute(
+    cohort, treatment_group, endpoint,
+    shape, scale, median_init,
+    shape_calibrated, scale_calibrated, median_cal,
+    target_days, loss, n_targets
+  )
+
+cal_summary
+
+```
+
+# STEP 07F - Generate Diagnostic Plots (Predicted vs Target Percentiles)
+
+```{r plot_diagnostics, echo=TRUE}
+#| label: plot_diagnostics
+#| echo: true
+#| warning: false
+
+library(ggplot2)
+
+# Quick visual check of calibrated scale factors (safe for Step 07)
+p_calib <- calibrated %>%
+  ggplot(aes(x = treatment_group, y = scale_factor, fill = cohort)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ event, scales = "free_y") +
+  labs(
+    title = "Calibration Scale Factors (Step 07)",
+    x = "Treatment Group",
+    y = "Scale Factor"
+  ) +
+  theme_minimal(base_size = 12)
+
+ggsave(file.path(fig_dir, "step07_scale_factors.pdf"), p_calib, width = 9, height = 6)
+cat("Saved summary plot -> outputs/figures/step07_scale_factors.pdf\n")
+
+```
+
+# STEP 07G - Completion Message and Log Output
+
+```{r message, echo=TRUE}
+message("Step 07 complete — outputs saved to 'outputs/calibration' and figures to 'outputs/figures'.")
+```
+
+8.  **Contextual Note:**
+
+Calibration completes the empirical bridge between laboratory-derived kinetics and human-relevant healing dynamics. Where allometric scaling provided the first approximation, this step anchors those curves in observed data, ensuring biological realism and policy-ready accuracy. The calibrated parameters become the definitive transition inputs for Step 08 – Markov Integration and Simulation.
+
+*References:*
+
+-   Collett, D. (2015). *Modelling survival data in medical research* (3rd ed.). CRC Press.\
+-   Cox, D. R. (1972). *Regression models and life-tables.* *Journal of the Royal Statistical Society: Series B (Methodological), 34*(2), 187–220.\
+-   Cukjati, D., Reberšek, S., & Miklavčič, D. (2001). *A reliable method of determining wound healing rate.* *Medical and Biological Engineering and Computing, 39*(2), 263–271.\
+-   Gerds, T. A., & Schumacher, M. (2006). *Consistent estimation of the expected Brier score in general survival models with right-censored event times.* *Biometrical Journal, 48*(6), 1029–1040.\
+-   Graf, E., Schmoor, C., Sauerbrei, W., & Schumacher, M. (1999). *Assessment and comparison of prognostic classification schemes for survival data.* *Statistics in Medicine, 18*(17–18), 2529–2545.\
+-   Harrell, F. E. (2015). *Regression modeling strategies* (2nd ed.). Springer.\
+-   Heagerty, P. J., Lumley, T., & Pepe, M. S. (2000). *Time-dependent ROC curves for censored survival data.* *Biometrics, 56*(2), 337–344.\
+-   Kalbfleisch, J. D., & Prentice, R. L. (2002). *The statistical analysis of failure time data* (2nd ed.). Wiley.\
+-   Klein, J. P., & Moeschberger, M. L. (2003). *Survival analysis: Techniques for censored and truncated data* (2nd ed.). Springer.\
+-   Lawless, J. F. (2003). *Statistical models and methods for lifetime data* (2nd ed.). Wiley.\
+-   Meeker, W. Q., & Escobar, L. A. (1998). *Statistical methods for reliability data.* Wiley.\
+-   Royston, P., & Parmar, M. K. B. (2002). *Flexible parametric proportional-hazards and proportional-odds models.* *Statistics in Medicine, 21*(15), 2175–2197.\
+-   Therneau, T. M., & Grambsch, P. M. (2000). *Modeling survival data: Extending the Cox model.* Springer.\
+-   Weibull, W. (1951). *A statistical distribution function of wide applicability.* *Journal of Applied Mechanics, 18*, 293–297.\
+-   Wei, X., Zhang, Y., Li, Z., & Wang, Y. (2017). *Allometric scaling of skin thickness, elasticity, viscoelasticity to mass for micro-medical device translation.* *Journal of the Mechanical Behavior of Biomedical Materials, 68*, 303–310.\
+-   Wickham, H., Averick, M., Bryan, J., Chang, W., McGowan, L., François, R., … Yutani, H. (2019). *Welcome to the tidyverse.* *Journal of Open Source Software, 4*(43), 1686.

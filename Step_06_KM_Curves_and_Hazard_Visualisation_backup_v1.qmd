@@ -1,0 +1,264 @@
+---
+title: "Step 06 - KM Curves and Hazard Visualisation (Full)"
+author: "Jason van Leuven"
+date: "2025-10-11"
+format: pdf
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# 1. Introduction
+
+This notebook assembles the full suite of Kaplan–Meier and hazard visualisations derived from the mouse-to-human scaled survival data. The goal is twofold: first, to verify that the scaled survival curves behave consistently with observed kinetics, and second, to prepare the foundation for parameter calibration in later Markov analyses. By comparing fitted and empirical survival patterns side by side, this step provides an early diagnostic of model adequacy before any decision-analytic structure is applied.
+
+The workflow begins with the scaled survival functions generated in Step 05 – Mouse to Human Scaling and reconstructs Kaplan–Meier-style curves at both the cohort and treatment levels. Median survival times $(t_{50})$ are superimposed to aid interpretation, and hazard functions are estimated to examine temporal risk patterns. These plots are designed not only for visual quality assurance but also for identifying systematic bias that could influence cost-effectiveness estimates downstream.
+
+In practice, this step acts as a visual checkpoint. If scaled curves reproduce the expected monotonic decline and cross-cohort ordering, the calibration framework in Step 07 can proceed with confidence. If not, the deviations inform parameter adjustments or respecification of the underlying survival models. All figures are formatted for direct inclusion in reports or appendices and serve as the graphical validation counterpart to the numeric diagnostics produced in earlier stages.
+
+**Inputs:**
+
+-   `outputs/km_curves_scaled_fixed.csv`
+
+-   `outputs/km_medians_scaled_fixed.csv`
+
+**Outputs:**
+
+-   Cohort-specific Kaplan–Meier plots with annotated medians
+
+-   Combined hazard overlays for wound closure and bacterial clearance
+
+-   Exported `.png` and `.pdf` figures for inclusion in technical reports
+
+In summary, this step provides the bridge between statistical fit and practical calibration, ensuring that scaled survival behaviour is visually and numerically coherent before integration into the Markov transition framework.
+
+------------------------------------------------------------------------
+
+```{r step06_01_setup, echo=TRUE}
+# Libraries
+library(tidyverse)
+library(glue)
+library(ggplot2)
+library(patchwork)
+library(readr)
+library(scales)
+
+# Paths
+base_path   <- "/Users/vanl0030/weibull_pipeline_v1_annotated"
+output_path <- file.path(base_path, "outputs")
+
+# Ensure output folder exists
+if (!dir.exists(output_path)) dir.create(output_path, recursive = TRUE)
+
+# Input data
+km_file   <- file.path(output_path, "km_curves_scaled_fixed.csv")
+t50_file  <- file.path(output_path, "km_medians_scaled_fixed.csv")
+
+stopifnot(file.exists(km_file), file.exists(t50_file))
+
+km_data  <- read_csv(km_file,  show_col_types = FALSE)
+t50_data <- read_csv(t50_file, show_col_types = FALSE)
+
+# Prepare median labels
+t50_label_data <- t50_data %>%
+  mutate(label = ifelse(is.na(median_week_h),
+                        "t₅₀ not reached",
+                        glue("t₅₀ = {round(median_week_h, 1)} wk")))
+
+cat(glue("Loaded {nrow(km_data)} KM rows and {nrow(t50_data)} median rows\n"))
+```
+
+------------------------------------------------------------------------
+
+# 2. Scaled KM Curves - Wound Closure
+
+```{r step06_02_closure_scaled, echo=TRUE}
+p_closure <- km_data %>%
+  filter(type == "closure") %>%
+  ggplot(aes(x = week_h, y = S, colour = treatment_group)) +
+  geom_line(size = 1.1) +
+  geom_vline(data = filter(t50_label_data, type == "closure"),
+             aes(xintercept = median_week_h, colour = treatment_group),
+             linetype = "dashed", linewidth = 0.8, show.legend = FALSE, na.rm = TRUE) +
+  geom_text(data = filter(t50_label_data, type == "closure" & !is.na(median_week_h)),
+            aes(x = median_week_h, y = 0.52, label = label, colour = treatment_group),
+            angle = 90, vjust = -0.5, hjust = 0, size = 3.5, show.legend = FALSE) +
+  facet_wrap(~ cohort, scales = "free_y") +
+  scale_y_continuous(limits = c(0,1), expand = c(0,0)) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Scaled KM Survival - Wound Closure (Mouse -> Human; splint applied)",
+    x = "Scaled Week (Human-Equivalent)",
+    y = "Probability Not Yet Closed",
+    colour = "Treatment"
+  )
+
+ggsave(file.path(output_path, "KM_Scaled_Closure_Labeled_CI.png"),
+       p_closure, width = 10, height = 7, dpi = 300)
+p_closure
+```
+
+------------------------------------------------------------------------
+
+# 3. Unscaled KM Curves - Bacterial Clearance
+
+```{r step06_03_clearance_unscaled, echo=TRUE}
+p_clearance <- km_data %>%
+  filter(type == "clearance") %>%
+  ggplot(aes(x = week_h, y = S, colour = treatment_group)) +
+  geom_line(size = 1.1) +
+  geom_vline(data = filter(t50_label_data, type == "clearance"),
+             aes(xintercept = median_week_h, colour = treatment_group),
+             linetype = "dashed", linewidth = 0.8, show.legend = FALSE, na.rm = TRUE) +
+  geom_text(data = filter(t50_label_data, type == "clearance" & !is.na(median_week_h)),
+            aes(x = median_week_h, y = 0.52, label = label, colour = treatment_group),
+            angle = 90, vjust = -0.5, hjust = 0, size = 3.5, show.legend = FALSE) +
+  facet_wrap(~ cohort, scales = "free_y") +
+  scale_y_continuous(limits = c(0,1), expand = c(0,0)) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "KM Survival - Bacterial Clearance (No Scaling, No Splint)",
+    x = "Week (native scale)",
+    y = "Probability Not Yet Cleared",
+    colour = "Treatment"
+  )
+
+ggsave(file.path(output_path, "KM_Scaled_Clearance_Labeled.png"),
+       p_clearance, width = 10, height = 7, dpi = 300)
+p_clearance
+```
+
+------------------------------------------------------------------------
+
+# 4. Cohort-Specific KM Exports
+
+```{r step06_04_cohort_specific, echo=TRUE}
+plot_km <- function(df, t50_df, cohort_sel, event_type, title_extra, xlab_text) {
+  ggplot(df %>% filter(cohort == cohort_sel, type == event_type),
+         aes(x = week_h, y = S, colour = treatment_group)) +
+    geom_line(size = 1.1) +
+    geom_vline(data = filter(t50_df, cohort == cohort_sel, type == event_type),
+               aes(xintercept = median_week_h, colour = treatment_group),
+               linetype = "dashed", linewidth = 0.8, show.legend = FALSE, na.rm = TRUE) +
+    geom_text(data = filter(t50_df, cohort == cohort_sel, type == event_type & !is.na(median_week_h)),
+              aes(x = median_week_h, y = 0.52, label = label, colour = treatment_group),
+              angle = 90, vjust = -0.5, hjust = 0, size = 3.2, show.legend = FALSE) +
+    scale_y_continuous(limits = c(0,1), expand = c(0,0)) +
+    theme_minimal(base_size = 13) +
+    labs(
+      title = glue("{cohort_sel} Cohort - {str_to_title(event_type)} ({title_extra})"),
+      x = xlab_text,
+      y = glue("Probability Not Yet {str_to_title(event_type)}"),
+      colour = "Treatment"
+    )
+}
+
+# Export cohort-specific plots
+ggsave(file.path(output_path, "KM_ABX_Closure.png"),
+       plot_km(km_data, t50_label_data, "ABX", "closure",
+               "scaled to human-equivalent weeks", "Scaled Week (Human-Equivalent)"),
+       width = 8, height = 6, dpi = 300)
+
+ggsave(file.path(output_path, "KM_PHA_Closure.png"),
+       plot_km(km_data, t50_label_data, "PHA", "closure",
+               "scaled to human-equivalent weeks", "Scaled Week (Human-Equivalent)"),
+       width = 8, height = 6, dpi = 300)
+
+ggsave(file.path(output_path, "KM_ABX_Clearance.png"),
+       plot_km(km_data, t50_label_data, "ABX", "clearance",
+               "unscaled (no splint)", "Week (native scale)"),
+       width = 8, height = 6, dpi = 300)
+
+ggsave(file.path(output_path, "KM_PHA_Clearance.png"),
+       plot_km(km_data, t50_label_data, "PHA", "clearance",
+               "unscaled (no splint)", "Week (native scale)"),
+       width = 8, height = 6, dpi = 300)
+
+cat("Exported cohort-specific KM plots.\n")
+```
+
+------------------------------------------------------------------------
+
+# 5. Cohort-Combined KM Plots
+
+```{r step06_06_combined, echo=TRUE}
+fill_grid <- function(df) {
+  all_weeks <- sort(unique(df$week_h))
+  df %>%
+    select(cohort, week_h, S) %>%
+    group_by(cohort) %>%
+    complete(week_h = all_weeks) %>%
+    arrange(cohort, week_h)
+}
+
+cohort_mean_curve <- function(df, event_type) {
+  df %>%
+    filter(type == event_type) %>%
+    filter((cohort == "ABX" & treatment_group %in% c("DAPTO", "LINEZ")) |
+           (cohort == "PHA" & treatment_group %in% c("PHAGEGEL"))) %>%
+    group_by(cohort, week_h) %>%
+    summarise(S = mean(S, na.rm = TRUE), .groups = "drop") %>%
+    fill_grid()
+}
+
+cohort_closure   <- cohort_mean_curve(km_data, "closure")
+cohort_clearance <- cohort_mean_curve(km_data, "clearance")
+
+# Smoothed closure (scaled)
+p_closure_sm <- ggplot(cohort_closure, aes(x = week_h, y = S, colour = cohort)) +
+  geom_smooth(se = FALSE, method = "loess", span = 0.35, linewidth = 1.4, formula = y ~ x) +
+  scale_x_continuous(limits = c(0, 120), expand = c(0, 0)) +
+  scale_y_continuous(limits = c(0, 1), expand = c(0, 0)) +
+  theme_minimal(base_size = 14) +
+  theme(panel.grid.minor = element_blank(), legend.position = c(0.9, 0.8),
+        legend.background = element_rect(fill = scales::alpha("white", 0.6), colour = NA)) +
+  labs(title = "Smoothed Cohort-Level KM - Wound Closure (ABX vs PHA; treatments combined)",
+       x = "Scaled Week (Human-Equivalent)", y = "Probability")
+
+ggsave(file.path(output_path, "KM_Cohort_Closure_Combined_Smoothed.png"),
+       p_closure_sm, width = 10, height = 7, dpi = 300)
+
+# Regular clearance (non-smoothed)
+p_cohort_clearance <- ggplot(cohort_clearance, aes(x = week_h, y = S, colour = cohort)) +
+  geom_line(size = 1.3, lineend = "round") +
+  scale_y_continuous(limits = c(0,1), expand = c(0,0)) +
+  theme_minimal(base_size = 14) +
+  theme(panel.grid.minor = element_blank()) +
+  labs(title = "Cohort-Level KM - Bacterial Clearance (ABX vs PHA; treatments combined)",
+       x = "Week (native scale)", y = "Probability Not Yet Cleared", colour = "Cohort")
+
+ggsave(file.path(output_path, "KM_Cohort_Clearance_Combined.png"),
+       p_cohort_clearance, width = 10, height = 7, dpi = 300)
+
+p_closure_sm
+p_cohort_clearance
+```
+
+------------------------------------------------------------------------
+
+# 6. Saved Output Summary
+
+```{r step06_08_saved, echo=TRUE}
+out_files <- c(
+  "KM_Scaled_Closure_Labeled_CI.png",
+  "KM_Scaled_Clearance_Labeled.png",
+  "KM_ABX_Closure.png",
+  "KM_ABX_Clearance.png",
+  "KM_PHA_Closure.png",
+  "KM_PHA_Clearance.png",
+  "KM_Cohort_Closure_Combined_Smoothed.png",
+  "KM_Cohort_Clearance_Combined.png"
+)
+
+cat("Saved KM outputs:\n")
+cat(paste(" -", file.path(output_path, out_files), collapse = "\n"))
+```
+
+------------------------------------------------------------------------
+
+*References:*
+
+-   Cukjati, D., et al. (2001). *A reliable method of determining wound healing rate.* *Medical and Biological Engineering and Computing, 39*(2), 263-271.\
+-   Wei, X., et al. (2017). *Allometric scaling of skin thickness, elasticity, viscoelasticity to mass for micro-medical device translation.* *Journal of the Mechanical Behavior of Biomedical Materials, 68*, 303-310.\
+-   Wickham, H., et al. (2019). *Welcome to the tidyverse.* *Journal of Open Source Software, 4*(43), 1686.

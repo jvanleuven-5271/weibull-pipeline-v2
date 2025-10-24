@@ -1,0 +1,175 @@
+---
+title: "Step 09 - Mouse Wound Healing & CFU Analysis"
+format:
+  html:
+    toc: true
+    number-sections: true
+  pdf:
+    toc: true
+    number-sections: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+
+```{r setup_infrastructure}
+# Load V2 Infrastructure
+source("config/paths.R")
+source("src/R/utils.R")
+source("src/R/data_validation.R")
+source("src/R/logging.R")
+
+# Get standardized paths
+paths <- get_project_paths()
+
+# Setup logging
+setup_logging(log_dir = paths$logs, log_level = "INFO")
+
+# Load required packages
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(glue)
+})
+
+log_info("=", paste(rep("=", 69), collapse = ""))
+log_info("Step_09_Mouse_Wound_Healing_and_CFU_Analysis")
+log_info("=", paste(rep("=", 69), collapse = ""))
+```
+
+------------------------------------------------------------------------
+
+```{r setup}
+# ===============================================================
+# STEP 09: DESCRIPTIVE ANALYSIS OF MOUSE DATA (NO MODEL FITS)
+# ===============================================================
+library(tidyverse)
+library(janitor)
+library(glue)
+library(readr)
+library(patchwork)
+library(scales)
+library(here)
+
+setwd(here::here())
+base_path   <- here::here()
+output_path <- "outputs"
+
+if (!dir.exists(output_path)) {
+  dir.create(output_path, recursive = TRUE)
+  cat(glue("Created missing folder: {output_path}\n"))
+}
+
+# Load merged data
+merged <- read_csv("outputs/merged_data.csv")
+cat(glue("Loaded merged data: {nrow(merged)} rows x {ncol(merged)} columns\n"))
+
+# ---------------------------------------------------------------
+# Harmonise CFU column naming (auto-detect + robust)
+# ---------------------------------------------------------------
+preferred_cfu <- c(
+  "log_cfu_interp", "log10_cfu", "log10_cfu_filled",
+  "cfu_filled", "cfu", "cfu_count"
+)
+
+cfu_col <- intersect(preferred_cfu, names(merged)) |> dplyr::first()
+
+if (is.null(cfu_col)) {
+  cfu_candidates <- names(merged)[grepl("cfu", names(merged), ignore.case = TRUE)]
+  cfu_candidates <- cfu_candidates[vapply(merged[cfu_candidates], is.numeric, TRUE)]
+  if (length(cfu_candidates) >= 1) {
+    filled_hit <- cfu_candidates[grepl("filled", cfu_candidates, ignore.case = TRUE)]
+    cfu_col <- if (length(filled_hit)) filled_hit[1] else cfu_candidates[1]
+  }
+}
+
+if (!is.null(cfu_col)) {
+  x <- merged[[cfu_col]]
+  looks_logged <- suppressWarnings(max(x, na.rm = TRUE) <= 25)
+  merged <- merged %>%
+    mutate(
+      log_cfu_interp = if (looks_logged) x else ifelse(is.finite(x) & x > 0, log10(x), NA_real_)
+    )
+  message(glue("CFU source column: '{cfu_col}' (looks_logged={looks_logged}) -> created 'log_cfu_interp'."))
+} else {
+  stop("No CFU-like numeric column found in merged_data.csv.")
+}
+```
+
+```{r}
+# ===============================================================
+# DAILY DESCRIPTIVE STATISTICS AND PLOTS
+# ===============================================================
+summary_daily <- merged %>%
+  group_by(cohort, treatment_group, day) %>%
+  summarise(
+    mean_wound = mean(wound_area_filled, na.rm = TRUE),
+    sd_wound   = sd(wound_area_filled, na.rm = TRUE),
+    mean_cfu   = mean(log_cfu_interp, na.rm = TRUE),
+    sd_cfu     = sd(log_cfu_interp, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+write_csv(summary_daily, file.path(paths$outputs, "02_summary_descriptives.csv"))
+
+# Plots
+p1 <- ggplot(summary_daily, aes(day, mean_wound, colour = treatment_group)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  facet_wrap(~ cohort, scales = "free_y") +
+  labs(y = "Mean wound area (mm²)", title = "Wound closure over time")
+
+p2 <- ggplot(summary_daily, aes(day, mean_cfu, colour = treatment_group)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  facet_wrap(~ cohort, scales = "free_y") +
+  labs(y = "Mean log₁₀ CFU", title = "Bacterial load over time")
+
+p1 + p2
+```
+
+```{r}
+# ===============================================================
+# AUC-BASED SUMMARIES AND SAFE STATISTICAL COMPARISON
+# ===============================================================
+auc_df <- merged %>%
+  group_by(cohort, treatment_group, mouse_id) %>%
+  summarise(
+    auc_wound = sum(wound_area_filled, na.rm = TRUE),
+    auc_cfu   = sum(log_cfu_interp, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ttest_two_groups <- function(df, value_col, group_col) {
+  g <- df[[group_col]]
+  x <- df[[value_col]]
+  ok <- is.finite(x) & !is.na(g)
+  g <- g[ok]; x <- x[ok]
+  if (n_distinct(g) != 2) return(NA_real_)
+  tab <- table(g)
+  if (any(tab < 2)) {
+    if (all(tab >= 1)) {
+      return(suppressWarnings(stats::wilcox.test(x ~ g)$p.value))
+    } else return(NA_real_)
+  }
+  suppressWarnings(stats::t.test(x ~ g)$p.value)
+}
+
+comparisons <- auc_df %>%
+  group_by(cohort) %>%
+  summarise(
+    n_treat_groups = n_distinct(treatment_group),
+    n_total        = n(),
+    p_auc_wound    = ttest_two_groups(pick(everything()), "auc_wound", "treatment_group"),
+    p_auc_cfu      = ttest_two_groups(pick(everything()), "auc_cfu", "treatment_group"),
+    .groups = "drop"
+  )
+
+write_csv(comparisons, file.path(paths$outputs, "04_comparison_stats.csv"))
+comparisons
+```
+
+
+

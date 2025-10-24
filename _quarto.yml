@@ -1,0 +1,74 @@
+project:
+  type: website
+  output-dir: _site
+  resources:
+    - assets
+    - titlepage.tex
+    - outputs/figures
+  render:
+    - "*.qmd"      # render all qmds
+    - "!index.md"  # avoid the stray md from colliding with index.qmd
+
+website:
+  title: "Weibull Pipeline"
+  page-navigation: true
+  search: true
+  navbar:
+    left:
+      - text: "Step 01"
+        file: Step_01_Load_and_Inspect_Mouse_Data.qmd
+      - text: "Step 02"
+        file: Step_02_Verify_and_Prepare_Closure_Clearance_Datasets.qmd
+      - text: "Step 03"
+        file: Step_03_Weibull_Fitting_and_Parameter_Extraction.qmd
+      - text: "Step 04"
+        file: Step_04_Weekly_Transition_Probabilities.qmd
+      - text: "Step 05"
+        file: Step_05_Mouse_to_Human_Scaling.qmd
+      - text: "Step 06"
+        file: Step_06_KM_Curves_and_Hazard_Visualisation.qmd
+      - text: "Step 09"
+        file: Step_09_Mouse_Wound_Healing_and_CFU_Analysis.qmd
+  sidebar:
+    contents:
+      - index.qmd
+      - Step_01_Load_and_Inspect_Mouse_Data.qmd
+      - Step_02_Verify_and_Prepare_Closure_Clearance_Datasets.qmd
+      - Step_03_Weibull_Fitting_and_Parameter_Extraction.qmd
+      - Step_04_Weekly_Transition_Probabilities.qmd
+      - Step_05_Mouse_to_Human_Scaling.qmd
+      - Step_06_KM_Curves_and_Hazard_Visualisation.qmd
+      - Step_09_Mouse_Wound_Healing_and_CFU_Analysis.qmd
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    number-sections: true
+    html-math-method: mathjax
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    smooth-scroll: true
+  pdf:
+    documentclass: article
+    toc: true
+    number-sections: true
+    pdf-engine: lualatex
+    include-before-body: titlepage.tex
+    header-includes: |
+      \usepackage{amsmath}
+      \usepackage{amssymb}
+      \usepackage{booktabs}
+      \usepackage{geometry}
+      \geometry{margin=1in}
+    keep-tex: false
+    fig-width: 6
+    fig-height: 4
+    fig-pos: 'H'
+    prefer-page-breaks: true
+
+execute:
+  fig-path: outputs/figures/
+  cache: true
+  freeze: auto

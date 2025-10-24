@@ -1,0 +1,462 @@
+---
+title: "Step 03 - Weibull Fitting and Parameter Extraction"
+author: "Jason van Leuven"
+date: "2025-10-25"
+format:
+  html:
+    toc: true
+    number-sections: true
+  pdf:
+    toc: true
+    number-sections: true
+    colorlinks: true
+    geometry:
+      - margin=1in
+    fig-width: 12
+    fig-height: 8
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Weibull Model Foundations
+
+At the centre of Step 03 is the Weibull survival function, which provides a flexible way to describe how quickly a healing or clearance process evolves over time. In its simplest form, the survival probability S(t) at time t is defined as:
+
+$$
+S(t) = \exp \!\big[-(t / \lambda)^{k}\big]
+$$
+
+Here, the **scale parameter** $\lambda$ determines the time scale of the process, larger values indicate slower progression, while the **shape parameter** k governs how the hazard rate changes over time. When k > 1, the process accelerates (for example, wounds healing more rapidly as granulation tissue forms); when k < 1, it decelerates (as residual inflammation slows closure).
+
+The quantile function, used to derive characteristic healing times, is the inverse of S(t):
+
+$$
+t_{p} = \lambda \, \big[-\ln(1 - p)\big]^{1/k} 
+$$
+
+This equation allows direct mapping between observed data (e.g., the time by which 50% or 90% of wounds have healed) and model parameters. The median t50 and high quantile t90 times extracted in Step 02 provide empirical anchors for calibrating the fitted Weibull curve.
+
+By aligning these empirical quantiles with model predictions, Step 03 ensures that parameter estimates are not only mathematically coherent but biologically meaningful. These fitted parameters form the backbone for all subsequent stages: scaling to human timeframes in Step 05, visual diagnostics in Step 06, and formal model calibration and validation in Step 07.
+
+### Hazard Interpretation and Biological Meaning
+
+The **hazard function**, h(t), captures the instantaneous rate of transition; in this context, the likelihood that a wound heals (or bacteria are cleared) at time t, given that healing has not yet occurred. It is mathematically defined as:
+
+$$h(t) = \frac{f(t)}{S(t)} = \frac{k}{\lambda} \left(\frac{t}{\lambda}\right)^{k-1}$$
+
+where f(t) is the Weibull probability density function.
+
+The term $\frac{k}{\lambda}$ sets the overall rate, while the exponent $(t / \lambda)^{k-1}$ determines whether that rate rises or falls over time. When k = 1, the hazard is constant, corresponding to a purely exponential decay. When k > 1, the hazard increases with time, reflecting processes that accelerate as biological repair mechanisms gain momentum. Conversely, k < 1 produces a declining hazard, describing processes that slow over time, such as gradual bacterial persistence or delayed wound closure in necrotic tissue.
+
+Interpreting the hazard in this way gives clinical context to the model parameters. The curve's **shape** represents the biological tempo of healing or clearance, while the **scale** reflects how long that process typically takes. These insights are especially useful later in Step 07, where calibration fine-tunes lambda and k against observed benchmarks to ensure that simulated trajectories reflect realistic healing dynamics across treatment arms.
+
+------------------------------------------------------------------------
+
+
+```{r setup_infrastructure}
+# Load V2 Infrastructure
+source("config/paths.R")
+source("src/R/utils.R")
+source("src/R/data_validation.R")
+source("src/R/logging.R")
+
+# Get standardized paths
+paths <- get_project_paths()
+
+# Setup logging
+setup_logging(log_dir = paths$logs, log_level = "INFO")
+
+# Load required packages
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(glue)
+  library(patchwork)
+  library(scales)
+})
+
+log_info(paste(rep("=", 70), collapse = ""))
+log_info("Step_03_Weibull_Fitting_and_Parameter_Extraction")
+log_info(paste(rep("=", 70), collapse = ""))
+```
+
+------------------------------------------------------------------------
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(glue)
+library(broom)
+library(minpack.lm)
+library(ggplot2)
+library(janitor)
+
+# Using paths from get_project_paths()
+closure_file   <- file.path(paths$outputs, "closure_summary.csv")
+clearance_file <- file.path(paths$outputs, "clearance_summary.csv")
+```
+
+## 1. Load and Inspect Data
+
+```{r step03a_load}
+cat("\nSTEP 03A - LOAD SUMMARIES\n")
+cat(paste(rep("=", 28), collapse = ""), "\n")
+
+closure_sum   <- read_csv(closure_file, show_col_types = FALSE) %>% clean_names()
+clearance_sum <- read_csv(clearance_file, show_col_types = FALSE) %>% clean_names()
+
+cat(glue("Closure summary: {nrow(closure_sum)} rows x {ncol(closure_sum)} columns\n"))
+cat(glue("Clearance summary: {nrow(clearance_sum)} rows x {ncol(clearance_sum)} columns\n\n"))
+
+cat("Closure columns:\n");   print(names(closure_sum))
+cat("\nClearance columns:\n"); print(names(clearance_sum))
+
+log_info(glue("Loaded {nrow(closure_sum)} closure group-day observations"))
+log_info(glue("Loaded {nrow(clearance_sum)} clearance group-day observations"))
+```
+
+------------------------------------------------------------------------
+
+## 2. Normalise to Proportion Remaining S(t)
+
+```{r step03b_normalise}
+cat("\nSTEP 03B - NORMALISE TO S(t)\n")
+cat(paste(rep("=", 28), collapse = ""), "\n")
+
+closure_norm <- closure_sum %>%
+  group_by(cohort, treatment_group) %>%
+  arrange(day) %>%
+  mutate(S_closure = mean_area / first(mean_area))
+
+clearance_norm <- clearance_sum %>%
+  group_by(cohort, treatment_group) %>%
+  arrange(day) %>%
+  mutate(S_cfu = mean_cfu / first(mean_cfu))
+
+cat("Normalised variables added (S_closure, S_cfu)\n")
+cat(glue("[OK] {nrow(closure_norm)} closure observations normalised\n"))
+cat(glue("[OK] {nrow(clearance_norm)} clearance observations normalised\n"))
+
+log_info("Normalised to S(t) - proportion remaining")
+```
+
+------------------------------------------------------------------------
+
+## 3. Define Weibull Fitting Function
+
+```{r step03c_fit_function}
+# STEP 03C - DEFINE WEIBULL FITTER (robust)
+# Purpose: Estimate Weibull parameters via non-linear least squares.
+# Reference: See Cukjati et al. (2001) and Wei et al. (2017) for wound kinetics applications.
+
+fit_weibull <- function(df, yvar, start_shape = 1.5, start_scale = 5) {
+  df <- df %>% filter(!is.na(.data[[yvar]])) %>% arrange(day)
+  if (nrow(df) < 3) return(NULL)
+
+  # Data-driven starting estimates
+  s0 <- tryCatch(max(min(df[[yvar]], na.rm = TRUE), 1e-6), error = function(...) NA_real_)
+  tspan <- diff(range(df$day, na.rm = TRUE))
+  start_vals <- list(
+    shape = if (is.finite(s0)) start_shape else start_shape,
+    scale = if (is.finite(tspan) && tspan > 0) max(2, tspan/2) else start_scale
+  )
+
+  tryCatch(
+    minpack.lm::nlsLM(
+      as.formula(glue("{yvar} ~ exp(-(day/scale)^shape)")),
+      data   = df,
+      start  = start_vals,
+      control = minpack.lm::nls.lm.control(maxiter = 200)
+    ),
+    error = function(e) NULL
+  )
+}
+cat("Weibull fitting function registered.\n")
+cat("[OK] Non-linear least squares fitter ready\n")
+
+log_info("Weibull fitting function initialized")
+```
+
+------------------------------------------------------------------------
+
+## 4. Fit per Group (cohort x treatment)
+
+```{r step03d_fit_groups}
+cat("\nSTEP 03D - FIT EACH GROUP\n")
+cat(paste(rep("=", 28), collapse = ""), "\n")
+
+closure_fits <- closure_norm %>%
+  group_by(cohort, treatment_group) %>%
+  group_modify(~{
+    mod <- fit_weibull(.x, "S_closure")
+    if (is.null(mod)) return(tibble(shape = NA_real_, scale = NA_real_, converged = FALSE))
+    pars <- coef(mod)
+    tibble(shape = unname(pars["shape"]), scale = unname(pars["scale"]), converged = TRUE)
+  }) %>%
+  ungroup()
+
+clearance_fits <- clearance_norm %>%
+  group_by(cohort, treatment_group) %>%
+  group_modify(~{
+    mod <- fit_weibull(.x, "S_cfu")
+    if (is.null(mod)) return(tibble(shape = NA_real_, scale = NA_real_, converged = FALSE))
+    pars <- coef(mod)
+    tibble(shape = unname(pars["shape"]), scale = unname(pars["scale"]), converged = TRUE)
+  }) %>%
+  ungroup()
+
+cat("Weibull parameters extracted for closure and clearance.\n")
+cat(glue("[OK] Closure fits: {sum(closure_fits$converged)} converged, {sum(!closure_fits$converged)} failed\n"))
+cat(glue("[OK] Clearance fits: {sum(clearance_fits$converged)} converged, {sum(!clearance_fits$converged)} failed\n"))
+
+# Display fit parameters
+cat("\nClosure Fit Parameters:\n")
+print(closure_fits)
+cat("\nClearance Fit Parameters:\n")
+print(clearance_fits)
+
+log_info(glue("Fitted {nrow(closure_fits)} closure groups"))
+log_info(glue("Fitted {nrow(clearance_fits)} clearance groups"))
+```
+
+------------------------------------------------------------------------
+
+## 5. Join Fits Back to Summaries
+
+```{r step03e_join}
+closure_summary_full <- left_join(closure_norm, closure_fits,
+                                  by = c("cohort", "treatment_group"))
+clearance_summary_full <- left_join(clearance_norm, clearance_fits,
+                                    by = c("cohort", "treatment_group"))
+
+log_info("Joined fitted parameters to observation data")
+```
+
+------------------------------------------------------------------------
+
+## 6. Enhanced Visual Diagnostics
+
+```{r step03f_fit_quality, fig.width=14, fig.height=12}
+cat("\nSTEP 03F - COMPREHENSIVE FIT DIAGNOSTICS\n")
+cat(paste(rep("=", 28), collapse = ""), "\n")
+
+# Panel A: Closure - Observed vs Fitted
+p1 <- ggplot(closure_summary_full, aes(x = day, y = S_closure, colour = treatment_group)) +
+  geom_point(size = 3, alpha = 0.7) +
+  geom_line(aes(y = exp(-(day/scale)^shape)), size = 1.2, linetype = "solid") +
+  facet_wrap(~ cohort, scales = "free_y") +
+  scale_color_brewer(palette = "Set1") +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "A. Wound Closure: Observed vs Weibull Fit",
+    subtitle = "Points = observed data | Lines = fitted Weibull curves",
+    y = "Proportion of Area Remaining S(t)",
+    x = "Study Day", 
+    colour = "Treatment"
+  ) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank(),
+    strip.background = element_rect(fill = "grey90", color = NA),
+    strip.text = element_text(face = "bold", size = 12)
+  )
+
+# Panel B: CFU - Observed vs Fitted (log scale)
+p2 <- ggplot(clearance_summary_full, aes(x = day, y = S_cfu, colour = treatment_group)) +
+  geom_point(size = 3, alpha = 0.7) +
+  geom_line(aes(y = exp(-(day/scale)^shape)), size = 1.2, linetype = "solid") +
+  facet_wrap(~ cohort, scales = "free_y") +
+  scale_color_brewer(palette = "Set1") +
+  scale_y_log10() +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "B. Bacterial Clearance: Observed vs Weibull Fit",
+    subtitle = "Points = observed data | Lines = fitted Weibull curves (log scale)",
+    y = "Proportion of CFU Remaining S(t)",
+    x = "Study Day", 
+    colour = "Treatment"
+  ) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank(),
+    strip.background = element_rect(fill = "grey90", color = NA),
+    strip.text = element_text(face = "bold", size = 12)
+  )
+
+# Panel C: Residuals for Closure
+closure_summary_full <- closure_summary_full %>%
+  mutate(
+    fitted = exp(-(day/scale)^shape),
+    residual = S_closure - fitted,
+    std_residual = residual / sd(residual, na.rm = TRUE)
+  )
+
+p3 <- ggplot(closure_summary_full, aes(x = fitted, y = std_residual, colour = treatment_group)) +
+  geom_hline(yintercept = c(-2, 0, 2), linetype = c("dashed", "solid", "dashed"), 
+             color = c("red", "black", "red"), size = c(0.8, 0.5, 0.8)) +
+  geom_point(size = 2.5, alpha = 0.7) +
+  facet_wrap(~ cohort) +
+  scale_color_brewer(palette = "Set1") +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "C. Closure Fit Residuals",
+    subtitle = "Standardized residuals should be randomly distributed around zero",
+    y = "Standardized Residual",
+    x = "Fitted Value S(t)",
+    colour = "Treatment"
+  ) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank(),
+    strip.background = element_rect(fill = "grey90", color = NA),
+    strip.text = element_text(face = "bold", size = 12)
+  )
+
+# Panel D: Residuals for Clearance
+clearance_summary_full <- clearance_summary_full %>%
+  mutate(
+    fitted = exp(-(day/scale)^shape),
+    residual = S_cfu - fitted,
+    std_residual = residual / sd(residual, na.rm = TRUE)
+  )
+
+p4 <- ggplot(clearance_summary_full, aes(x = fitted, y = std_residual, colour = treatment_group)) +
+  geom_hline(yintercept = c(-2, 0, 2), linetype = c("dashed", "solid", "dashed"), 
+             color = c("red", "black", "red"), size = c(0.8, 0.5, 0.8)) +
+  geom_point(size = 2.5, alpha = 0.7) +
+  facet_wrap(~ cohort) +
+  scale_color_brewer(palette = "Set1") +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "D. Clearance Fit Residuals",
+    subtitle = "Standardized residuals should be randomly distributed around zero",
+    y = "Standardized Residual",
+    x = "Fitted Value S(t)",
+    colour = "Treatment"
+  ) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank(),
+    strip.background = element_rect(fill = "grey90", color = NA),
+    strip.text = element_text(face = "bold", size = 12)
+  )
+
+# Combine all panels
+(p1 + p2) / (p3 + p4) +
+  plot_annotation(
+    title = "Comprehensive Weibull Fit Diagnostics",
+    theme = theme(plot.title = element_text(size = 18, face = "bold"))
+  )
+
+cat("\n[OK] Comprehensive fit diagnostic plots generated.\n")
+log_info("Generated 4-panel Weibull fit diagnostics")
+```
+
+------------------------------------------------------------------------
+
+```{r step03g_parameters, fig.width=14, fig.height=8}
+# --------------------------------------------------------------
+# STEP 03G : Parameter Visualization
+# Purpose: Compare fitted parameters across treatments
+# --------------------------------------------------------------
+
+cat("\nSTEP 03G - PARAMETER COMPARISON\n")
+cat(paste(rep("=", 28), collapse = ""), "\n")
+
+# Combine parameters for visualization
+param_comparison <- bind_rows(
+  closure_fits %>% mutate(measure = "Wound Closure"),
+  clearance_fits %>% mutate(measure = "Bacterial Clearance")
+) %>%
+  filter(converged) %>%
+  pivot_longer(cols = c(shape, scale), names_to = "parameter", values_to = "value")
+
+# Panel A: Shape parameters
+p_shape <- param_comparison %>%
+  filter(parameter == "shape") %>%
+  ggplot(aes(x = treatment_group, y = value, fill = cohort)) +
+  geom_col(position = "dodge", width = 0.7) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red", size = 0.8) +
+  geom_text(aes(label = round(value, 2)), position = position_dodge(0.7), 
+            vjust = -0.5, size = 3.5) +
+  facet_wrap(~ measure, scales = "free") +
+  scale_fill_manual(values = c("ABX" = "#0073C2FF", "PHA" = "#EFC000FF")) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "A. Shape Parameter (k) Comparison",
+    subtitle = "k > 1: accelerating process | k = 1: constant rate | k < 1: decelerating",
+    y = "Shape Parameter (k)",
+    x = "Treatment Group",
+    fill = "Cohort"
+  ) +
+  theme(
+    legend.position = "top",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank()
+  )
+
+# Panel B: Scale parameters
+p_scale <- param_comparison %>%
+  filter(parameter == "scale") %>%
+  ggplot(aes(x = treatment_group, y = value, fill = cohort)) +
+  geom_col(position = "dodge", width = 0.7) +
+  geom_text(aes(label = round(value, 1)), position = position_dodge(0.7), 
+            vjust = -0.5, size = 3.5) +
+  facet_wrap(~ measure, scales = "free") +
+  scale_fill_manual(values = c("ABX" = "#0073C2FF", "PHA" = "#EFC000FF")) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "B. Scale Parameter (lambda) Comparison",
+    subtitle = "Larger values indicate slower progression (longer time scale)",
+    y = "Scale Parameter (lambda, days)",
+    x = "Treatment Group",
+    fill = "Cohort"
+  ) +
+  theme(
+    legend.position = "top",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank()
+  )
+
+print(p_shape)
+print(p_scale)
+
+cat("\n[OK] Parameter comparison plots generated.\n")
+log_info("Generated Weibull parameter comparison visualizations")
+```
+
+------------------------------------------------------------------------
+
+## 7. Export Fit Tables
+
+```{r step03h_export}
+weibull_closure_file   <- file.path(paths$outputs, "weibull_fits_closure.csv")
+weibull_clearance_file <- file.path(paths$outputs, "weibull_fits_clearance.csv")
+
+write_csv(closure_fits,   weibull_closure_file)
+write_csv(clearance_fits, weibull_clearance_file)
+
+cat(glue("\nSaved closure fits -> {weibull_closure_file}\n"))
+cat(glue("Saved clearance fits -> {weibull_clearance_file}\n"))
+cat("\n[OK] Step 03 complete - Weibull parameters and plots exported.\n")
+
+log_info(glue("Exported {nrow(closure_fits)} closure fit parameters"))
+log_info(glue("Exported {nrow(clearance_fits)} clearance fit parameters"))
+log_info(paste(rep("=", 70), collapse = ""))
+log_info("STEP 03 COMPLETE")
+log_info(paste(rep("=", 70), collapse = ""))
+```
+
+------------------------------------------------------------------------
+
+## Summary
+
+### Transition to Step 04 and Step 07
+
+The fitted Weibull parameters, lambda and k, represent the most compact mathematical summary of the healing or clearance process. These values are saved and propagated to Step 04, where they are converted into weekly transition probabilities suitable for Markov modelling. The same parameters later resurface in Step 07, where calibration and validation are performed. Calibration refines these parameters against observed time points or external reference datasets, while validation ensures that the predicted survival curves align with empirical evidence across treatment arms. In this way, Step 03 acts as the analytical hinge of the pipeline, transforming raw biological data into reproducible, interpretable quantities that underpin the entire modelling framework.
+
+*References:*
+
+-   Cukjati, D., et al. (2001). *A reliable method of determining wound healing rate.* *Medical and Biological Engineering and Computing, 39*(2), 263-271.\
+-   Wei, X., et al. (2017). *Allometric scaling of skin thickness, elasticity, viscoelasticity to mass for micro-medical device translation.* *Journal of the Mechanical Behavior of Biomedical Materials, 68*, 303-310.\
+-   Wickham, H., et al. (2019). *Welcome to the tidyverse.* *Journal of Open Source Software, 4*(43), 1686.

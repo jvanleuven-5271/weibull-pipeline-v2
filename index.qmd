@@ -1,0 +1,65 @@
+---
+title: "Weibull Pipeline v1 - Annotated"
+author: "Jason van Leuven"
+date: "October 2025"
+format:
+  html:
+    toc: true
+    number-sections: true
+    theme: cosmo
+    code-copy: true
+  pdf:
+    documentclass: article
+    pdf-engine: lualatex
+    toc: true
+    number-sections: true
+    keep-tex: true
+    include-before-body: titlepage.tex
+---
+
+# Overview
+
+This document serves as the **entry point** for the Weibull Pipeline - a six-stage, end-to-end modelling framework for translating **mouse wound-healing data** into human-scaled probabilistic transition estimates.  
+
+The workflow integrates *data validation, Weibull fitting, transition derivation, and allometric scaling*, aligned with reproducible practices (Wickham et al., 2019; Wei et al., 2017; Cukjati et al., 2001).
+
+---
+
+## Project Context
+
+The Weibull Pipeline supports the pre-clinical modelling component of a larger **health-economic analysis** for bacteriophage-based interventions in diabetic foot ulcers.  
+
+Each step produces intermediate CSVs and visual outputs suitable for later integration into Markov cost-effectiveness analysis models.
+
+---
+
+## Pipeline Overview
+
+![Weibull Pipeline Overview](assets/pipeline_overview.jpeg){width=85% fig-align="center"}
+
+---
+
+## Navigation
+
+The following notebooks implement the full sequence:
+
+1. **Step 01 - Load and Inspect Mouse Data**  
+2. **Step 02 - Verify and Prepare Closure & Clearance Datasets**  
+3. **Step 03 - Weibull Fitting and Parameter Extraction**  
+4. **Step 04 - Derive Weekly Transition Probabilities**  
+5. **Step 05 - Mouse -> Human Scaling**  
+6. **Step 06 - Kaplan-Meier Curves & Hazard Visualisation**
+
+Each can be opened individually from the navigation bar or rendered together via:
+
+```bash
+quarto render . --to pdf
+```
+
+---
+
+### References
+
+- Wickham H et al. (2019). *Welcome to the Tidyverse.* J Open Source Softw 4(43):1686.  
+- Wei X et al. (2017). *Allometric scaling of skin thickness, elasticity, viscoelasticity to mass for micro-medical device translation.* *J Mech Behav Biomed Mater 68*, 303-310.  
+- Cukjati D et al. (2001). *A reliable method of determining wound healing rate.* *Med Biol Eng Comput 39*(2), 263-271.

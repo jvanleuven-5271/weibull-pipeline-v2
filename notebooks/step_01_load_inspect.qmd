@@ -1,0 +1,281 @@
+---
+title: "Step 01: Load and Inspect Data"
+author: "Jason Van Loan"
+date: "`r Sys.Date()`"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-tools: true
+    theme: cosmo
+    self-contained: true
+execute:
+  warning: false
+  message: false
+---
+
+## Overview
+
+This notebook loads and inspects the raw mouse wound-healing data, performs initial quality checks, and provides summary statistics.
+
+**Objectives:**
+
+1. Load raw data from CSV/Excel
+2. Validate data structure and completeness
+3. Generate summary statistics
+4. Create initial visualizations
+5. Document data quality issues
+
+## Setup
+
+```{r setup}
+#| label: setup
+#| message: false
+
+# Load required packages
+library(tidyverse)
+library(here)
+library(glue)
+library(knitr)
+
+# Source project functions
+source(here("config", "paths.R"))
+source(here("src", "R", "utils.R"))
+source(here("src", "R", "logging.R"))
+source(here("src", "R", "data_validation.R"))
+
+# Initialize paths
+paths <- get_project_paths()
+
+# Setup logging
+setup_logging(log_dir = paths$logs, log_level = "INFO")
+log_step_start("01", "Load and Inspect Data")
+
+# Start timer
+step_start_time <- Sys.time()
+```
+
+## Load Data
+
+```{r load-data}
+#| label: load-data
+
+# Define data file path
+# TODO: Update this with your actual data file name
+data_file <- file.path(paths$data_raw, "mouse_wound_data.csv")
+
+# Check if file exists
+if (!file.exists(data_file)) {
+  stop(glue("Data file not found: {data_file}\n",
+            "Please place your data in: {paths$data_raw}"))
+}
+
+# Load data
+log_info(glue("Loading data from: {data_file}"))
+raw_data <- read_csv(data_file, show_col_types = FALSE)
+
+log_data_summary(raw_data, "Raw data")
+
+# Display first few rows
+kable(head(raw_data, 10), caption = "First 10 rows of raw data")
+```
+
+## Data Structure
+
+```{r data-structure}
+#| label: data-structure
+
+# Column names and types
+log_info("Column information:")
+glimpse(raw_data)
+
+# Data dimensions
+cat(glue("
+Data Dimensions:
+  Rows: {nrow(raw_data)}
+  Columns: {ncol(raw_data)}
+  
+Columns:
+  {paste(names(raw_data), collapse = ', ')}
+"))
+```
+
+## Data Validation
+
+```{r validation}
+#| label: validation
+
+# Validate required columns
+required_columns <- c("mouse_id", "day", "wound_area", "treatment_group")
+
+tryCatch({
+  validate_mouse_data(raw_data, required_columns)
+  log_info("✓ Data structure validated")
+}, error = function(e) {
+  log_error(glue("Validation failed: {e$message}"))
+  stop(e)
+})
+
+# Run comprehensive validation
+validation_results <- validate_closure_data(raw_data)
+
+# Check for completeness
+completeness <- check_completeness(raw_data, threshold = 0.1)
+kable(completeness, caption = "Data Completeness Summary")
+```
+
+## Summary Statistics
+
+### By Treatment Group
+
+```{r summary-by-group}
+#| label: summary-by-group
+
+# Overall summary
+overall_summary <- raw_data %>%
+  summarise(
+    n_mice = n_distinct(mouse_id),
+    n_observations = n(),
+    mean_wound_area = mean(wound_area, na.rm = TRUE),
+    sd_wound_area = sd(wound_area, na.rm = TRUE),
+    min_day = min(day, na.rm = TRUE),
+    max_day = max(day, na.rm = TRUE)
+  )
+
+kable(overall_summary, digits = 2, caption = "Overall Summary Statistics")
+
+# Summary by treatment group
+group_summary <- raw_data %>%
+  group_by(treatment_group) %>%
+  summarise(
+    n_mice = n_distinct(mouse_id),
+    n_observations = n(),
+    mean_wound_area = mean(wound_area, na.rm = TRUE),
+    sd_wound_area = sd(wound_area, na.rm = TRUE),
+    median_wound_area = median(wound_area, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+kable(group_summary, digits = 2, caption = "Summary by Treatment Group")
+```
+
+### Temporal Coverage
+
+```{r temporal-coverage}
+#| label: temporal-coverage
+
+# Time points per mouse
+time_coverage <- raw_data %>%
+  group_by(mouse_id, treatment_group) %>%
+  summarise(
+    n_timepoints = n(),
+    first_day = min(day),
+    last_day = max(day),
+    .groups = "drop"
+  )
+
+kable(head(time_coverage, 10), digits = 0, 
+      caption = "Temporal Coverage (first 10 mice)")
+```
+
+## Visualizations
+
+### Raw Data Distribution
+
+```{r viz-distribution}
+#| label: viz-distribution
+#| fig-width: 10
+#| fig-height: 6
+
+# Wound area distribution by treatment
+p1 <- ggplot(raw_data, aes(x = wound_area, fill = treatment_group)) +
+  geom_histogram(bins = 30, alpha = 0.7, position = "identity") +
+  facet_wrap(~treatment_group) +
+  theme_minimal() +
+  labs(
+    title = "Wound Area Distribution by Treatment Group",
+    x = "Wound Area",
+    y = "Count",
+    fill = "Treatment"
+  )
+
+print(p1)
+
+# Save plot
+save_plot(p1, "step01_wound_area_distribution.png", paths$figures)
+```
+
+### Trajectories Over Time
+
+```{r viz-trajectories}
+#| label: viz-trajectories
+#| fig-width: 10
+#| fig-height: 6
+
+# Individual mouse trajectories (sample)
+sample_mice <- raw_data %>%
+  distinct(mouse_id, treatment_group) %>%
+  group_by(treatment_group) %>%
+  slice_sample(n = 5) %>%
+  pull(mouse_id)
+
+p2 <- raw_data %>%
+  filter(mouse_id %in% sample_mice) %>%
+  ggplot(aes(x = day, y = wound_area, color = treatment_group, group = mouse_id)) +
+  geom_line(alpha = 0.6) +
+  geom_point(alpha = 0.4) +
+  facet_wrap(~treatment_group) +
+  theme_minimal() +
+  labs(
+    title = "Sample Wound Healing Trajectories",
+    subtitle = "5 randomly selected mice per group",
+    x = "Day",
+    y = "Wound Area",
+    color = "Treatment"
+  )
+
+print(p2)
+
+save_plot(p2, "step01_sample_trajectories.png", paths$figures)
+```
+
+## Save Processed Data
+
+```{r save-data}
+#| label: save-data
+
+# Save validated data
+output_file <- file.path(paths$data_processed, "step01_validated_data.csv")
+write_csv(raw_data, output_file)
+
+log_info(glue("Saved validated data to: {output_file}"))
+```
+
+## Session Info
+
+```{r session-info}
+#| label: session-info
+
+# Log completion
+step_duration <- as.numeric(difftime(Sys.time(), step_start_time, units = "secs"))
+log_step_complete("01", step_duration)
+
+# Print session info
+sessionInfo()
+```
+
+## Summary
+
+**Key Findings:**
+
+- Dataset contains `r nrow(raw_data)` observations from `r n_distinct(raw_data$mouse_id)` mice
+- Treatment groups: `r paste(unique(raw_data$treatment_group), collapse = ", ")`
+- Time range: days `r min(raw_data$day)` to `r max(raw_data$day)`
+- Data quality: See validation results above
+
+**Next Steps:**
+
+1. Proceed to Step 02: Data Preparation
+2. Normalize wound areas to survival function S(t)
+3. Handle any identified data quality issues

@@ -1,0 +1,180 @@
+---
+title: "Step 02 - Verify and Prepare Closure & Clearance Datasets"
+author: "Jason van Leuven"
+date: "2025-10-11"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Step 02 - Verify and Prepare Closure & Clearance Datasets
+
+This stage acts as a technical checkpoint between data ingestion and model fitting. It takes the two domain-specific datasets produced in **Step 01** – `closure_data.csv`, describing wound-area trajectories over time, and `clearance_data.csv`, describing bacterial clearance as log-transformed CFU counts – and subjects them to systematic validation.
+
+In practice, the focus here is on **data structure, internal consistency, and completeness**. Each file is read, cleaned, and cross-checked against expected variable names, units, and temporal structure. The code inspects for missing or duplicated IDs, confirms that each wound or subject follows a coherent time sequence, and flags any implausible transitions (for example, healing percentages that exceed 100 percent or CFU counts that increase unexpectedly during antibiotic phases).
+
+The workflow then proceeds to **summary and diagnostic visualisation**. This includes group-level means and distributions for closure rate and bacterial decay, plotted against time, typically using LOESS or smoothed Weibull-like trajectories. These plots give a quick sense of whether the experimental groups behave as expected – for instance, whether phage-treated wounds show accelerated closure or steeper bacterial reduction relative to controls.
+
+Finally, a set of **validated, analysis-ready CSV outputs** is generated. These cleaned datasets feed directly into Step 03 for Weibull fitting and parameter extraction. In short, Step 02 ensures that every subsequent model rests on verified, reproducible inputs – a small but crucial safeguard before quantitative calibration and human-scale extrapolation.
+
+------------------------------------------------------------------------
+
+```{r step02a_load}
+# --------------------------------------------------------------
+# STEP 02A : Load closure and clearance datasets
+# Purpose: Import cleaned data generated in Step 01.
+# Reference: Wickham et al. (2019) - Reproducible data workflows using Tidyverse.
+# --------------------------------------------------------------
+library(tidyverse)
+library(glue)
+library(janitor)
+library(readr)
+
+base_path   <- "/Users/vanl0030/weibull_pipeline_v1_annotated"
+output_path <- file.path(base_path, "outputs")
+
+closure_path   <- file.path(output_path, "closure_data.csv")
+clearance_path <- file.path(output_path, "clearance_data.csv")
+
+cat("\nSTEP 02A - LOAD DATASETS\n============================\n")
+
+closure   <- read_csv(closure_path, show_col_types = FALSE) %>% clean_names()
+clearance <- read_csv(clearance_path, show_col_types = FALSE) %>% clean_names()
+
+cat(glue("Closure dataset: {nrow(closure)} rows × {ncol(closure)} cols\n"))
+cat(glue("Clearance dataset: {nrow(clearance)} rows × {ncol(clearance)} cols\n"))
+
+cat("\nClosure columns:\n");   print(names(closure))
+cat("\nClearance columns:\n"); print(names(clearance))
+
+cat("\nStep 02A complete - datasets loaded and structure confirmed.\n")
+```
+
+------------------------------------------------------------------------
+
+```{r step02b_summary}
+# --------------------------------------------------------------
+# STEP 02B : Summary statistics and missing data
+# Purpose: Quantify completeness and summarise numeric ranges.
+# --------------------------------------------------------------
+cat("\nSTEP 02B - DESCRIPTIVE SUMMARIES\n============================\n")
+
+# Numeric summaries
+cat("\nWound Area Summary (closure_data.csv)\n")
+print(summary(closure$wound_area_filled))
+
+cat("\nCFU Summary (clearance_data.csv)\n")
+print(summary(clearance$cfu_filled))
+
+# Missingness counts
+cat("\nMissing Value Counts\n----------------------------\n")
+print(colSums(is.na(closure)))
+print(colSums(is.na(clearance)))
+
+# Missingness per mouse
+closure_missing <- closure %>%
+  group_by(cohort, treatment_group, mouse_id) %>%
+  summarise(missing_wound = sum(is.na(wound_area_filled)), .groups="drop")
+
+clearance_missing <- clearance %>%
+  group_by(cohort, treatment_group, mouse_id) %>%
+  summarise(missing_cfu = sum(is.na(cfu_filled)), .groups="drop")
+
+cat("\nPer-Mouse Missingness (Closure)\n");   print(closure_missing)
+cat("\nPer-Mouse Missingness (Clearance)\n"); print(clearance_missing)
+
+cat("\nStep 02B complete - numeric summaries and missing data reports printed.\n")
+```
+
+------------------------------------------------------------------------
+
+```{r step02c_visualisation}
+# --------------------------------------------------------------
+# STEP 02C : Visualise wound closure and CFU clearance trajectories
+# Purpose: Identify general healing and bacterial decay patterns.
+# Reference: Best practice visual analytics for longitudinal data (Tufte, 2001).
+# --------------------------------------------------------------
+library(ggplot2)
+
+cat("\nSTEP 02C - TRAJECTORY VISUALISATION\n============================\n")
+
+# Wound closure trend
+ggplot(closure, aes(x = day, y = wound_area_filled, group = mouse_id, colour = treatment_group)) +
+  geom_line(alpha = 0.6, size = 0.8) +
+  geom_point(size = 1) +
+  facet_wrap(~ cohort, scales = "free_y") +
+  theme_minimal(base_size = 12) +
+  labs(title = "Wound Area over Time", y = "Wound Area (mm²)", x = "Study Day", colour = "Treatment")
+
+# CFU clearance trend (log10 for clarity)
+ggplot(clearance, aes(x = day, y = cfu_filled, group = mouse_id, colour = treatment_group)) +
+  geom_line(alpha = 0.6, size = 0.8) +
+  geom_point(size = 1) +
+  facet_wrap(~ cohort, scales = "free_y") +
+  theme_minimal(base_size = 12) +
+  scale_y_log10(labels = scales::comma_format()) +
+  labs(title = "Bacterial Load (CFU/mL) over Time", y = "CFU/mL (log10 scale)", x = "Study Day", colour = "Treatment")
+
+cat("\nStep 02C complete - trajectory plots generated.\n")
+```
+
+------------------------------------------------------------------------
+
+```{r step02d_group_summary}
+# --------------------------------------------------------------
+# STEP 02D : Group-level means and variability
+# Purpose: Summarise inter-mouse variability for model calibration.
+# --------------------------------------------------------------
+cat("\nSTEP 02D - GROUP-LEVEL SUMMARIES\n============================\n")
+
+closure_group <- closure %>%
+  group_by(cohort, treatment_group, day) %>%
+  summarise(mean_area = mean(wound_area_filled, na.rm=TRUE),
+            sd_area   = sd(wound_area_filled, na.rm=TRUE),
+            n = n(), .groups="drop")
+
+clearance_group <- clearance %>%
+  group_by(cohort, treatment_group, day) %>%
+  summarise(mean_cfu = mean(cfu_filled, na.rm=TRUE),
+            sd_cfu   = sd(cfu_filled, na.rm=TRUE),
+            n = n(), .groups="drop")
+
+cat("\nClosure means and SDs:\n");   print(head(closure_group, 10))
+cat("\nClearance means and SDs:\n"); print(head(clearance_group, 10))
+
+cat("\nStep 02D complete - group-level summaries computed.\n")
+```
+
+------------------------------------------------------------------------
+
+```{r step02e_export}
+# --------------------------------------------------------------
+# STEP 02E : Save group-level summaries for Weibull fitting
+# Purpose: Export daily means to serve as empirical inputs for Step 03.
+# Reference: Standard pre-processing step before parametric curve fitting (Cukjati et al., 2001).
+# --------------------------------------------------------------
+closure_out_summary   <- file.path(output_path, "closure_summary.csv")
+clearance_out_summary <- file.path(output_path, "clearance_summary.csv")
+
+write_csv(closure_group,   closure_out_summary)
+write_csv(clearance_group, clearance_out_summary)
+
+cat(glue("\nSaved closure summary -> {closure_out_summary}\n"))
+cat(glue("Saved clearance summary -> {clearance_out_summary}\n"))
+cat("\nStep 02E complete - summaries written to /outputs.\n")
+```
+
+------------------------------------------------------------------------
+
+The transition from Step 02 to Step 03 marks the point where descriptive summaries become formal model inputs. Each wound trajectory and clearance curve now carries enough information to estimate the Weibull parameters $(\lambda)$ (scale) and $(k)$ (shape). These parameters describe how quickly a process evolves and how that rate changes over time. The median and upper quantile times ($(t_{50}$) and ($t_{90})$) derived in Step 02 serve as calibration anchors: the model must reproduce these empirical benchmarks within an acceptable tolerance. Step 03 therefore focuses on fitting parametric survival models that capture both central tendency and tail behaviour, ensuring that subsequent simulations and scaling analyses in Steps 05–07 remain grounded in the observed experimental data.
+
+*References:*
+
+-   Wickham, H. et al. (2019). *Welcome to the tidyverse.* *Journal of Open Source Software, 4*(43), 1686.\
+-   Cukjati, D., et al. (2001). *A reliable method of determining wound healing rate.* *Medical and Biological Engineering and Computing, 39*(2), 263-271.\
+-   Tufte, E. R. (2001). *The Visual Display of Quantitative Information.* Cheshire, CT: Graphics Press.

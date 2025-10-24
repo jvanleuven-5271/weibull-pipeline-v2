@@ -1,0 +1,187 @@
+# Weibull Pipeline Configuration Parameters
+# Edit this file to adjust model settings and pipeline behavior
+
+# Model Parameters
+model:
+  weibull:
+    # Distribution to fit
+    distribution: "weibull"
+    # Optimization method for flexsurv::flexsurvreg
+    method: "Nelder-Mead"
+    # Maximum iterations
+    maxiter: 10000
+    # Convergence tolerance
+    reltol: 1e-8
+    
+  # Alternative distributions (for future expansion)
+  alternative_distributions:
+    - "gamma"
+    - "lognormal"
+    - "exponential"
+
+# Scaling Parameters
+scaling:
+  # Mouse to human time scaling
+  # Based on allometric relationships
+  mouse_day_to_human_week:
+    # Standard conversion: 1 mouse day ≈ 1 human week
+    ratio: 7.0
+    # Confidence in scaling (for sensitivity analysis)
+    lower_bound: 5.0
+    upper_bound: 9.0
+  
+  # Metabolic rate correction (Kleiber's Law)
+  metabolic_scaling:
+    enabled: true
+    # Body mass ratio (human/mouse)
+    mass_ratio: 3500  # 70kg human / 0.02kg mouse
+    # Scaling exponent (3/4 for mammals)
+    exponent: 0.75
+
+# Data Processing
+data:
+  # Missing value handling
+  na_handling:
+    method: "omit"  # Options: "omit", "interpolate", "carry_forward"
+    max_missing_proportion: 0.1
+  
+  # Outlier detection
+  outliers:
+    detect: true
+    method: "iqr"  # Options: "iqr", "zscore", "none"
+    threshold: 3.0
+  
+  # Minimum sample size per group
+  min_sample_size: 5
+
+# Transition Probabilities
+transitions:
+  # Time unit for discrete transitions
+  time_unit: "week"
+  # Number of time steps
+  n_steps: 12
+  # Probability bounds
+  min_prob: 0.0001
+  max_prob: 0.9999
+
+# Visualization
+visualization:
+  # Figure dimensions (inches)
+  fig_width: 10
+  fig_height: 6
+  # DPI for raster images
+  dpi: 300
+  # Color palette
+  color_palette: "Set2"  # RColorBrewer palette
+  # Theme
+  ggplot_theme: "theme_minimal"
+  
+  # Kaplan-Meier curves
+  km_curves:
+    conf_int: true
+    conf_level: 0.95
+    risk_table: true
+  
+  # Output formats
+  formats:
+    - "png"
+    - "pdf"
+
+# Logging
+logging:
+  # Log level: DEBUG, INFO, WARN, ERROR
+  level: "INFO"
+  # Log to file
+  log_to_file: true
+  # Log file name pattern
+  log_file_pattern: "pipeline_%Y%m%d_%H%M%S.log"
+  # Include timestamps
+  include_timestamp: true
+
+# Testing
+testing:
+  # Run tests before pipeline execution
+  run_tests: true
+  # Stop on test failure
+  stop_on_failure: true
+
+# Reproducibility
+reproducibility:
+  # Set seed for random number generation
+  set_seed: true
+  seed: 42
+  # Save session info
+  save_session_info: true
+
+# Performance
+performance:
+  # Use parallel processing
+  parallel: false
+  # Number of cores (NULL = detect automatically)
+  n_cores: null
+  # Cache intermediate results
+  cache_results: true
+  # Cache directory
+  cache_dir: "outputs/cache"
+
+# Output Options
+output:
+  # Save intermediate data
+  save_intermediate: true
+  # Compress output files
+  compress: false
+  # Include metadata in outputs
+  include_metadata: true
+  
+  # Model outputs
+  model:
+    format: "rds"  # R data serialization
+    save_diagnostics: true
+  
+  # Table outputs
+  tables:
+    format: "csv"
+    decimal_places: 4
+    include_ci: true
+  
+  # Report generation
+  reports:
+    format: "html"  # Options: "html", "pdf", "docx"
+    template: null  # Path to custom template (optional)
+    self_contained: true
+
+# Treatment Groups
+# Customize for your specific experiment
+treatment_groups:
+  control:
+    name: "Control"
+    description: "No treatment"
+    color: "#999999"
+  
+  phage:
+    name: "Bacteriophage"
+    description: "Phage therapy intervention"
+    color: "#E41A1C"
+  
+  antibiotic:
+    name: "Antibiotic"
+    description: "Standard antibiotic treatment"
+    color: "#377EB8"
+
+# Quality Checks
+quality_checks:
+  # Data validation checks
+  validate_data: true
+  # Check for monotonicity in survival curves
+  check_monotonicity: true
+  # Warn if convergence not achieved
+  warn_convergence: true
+  # Minimum goodness-of-fit threshold (AIC)
+  min_gof: null
+
+# Paths (override defaults if needed)
+# Leave empty to use config/paths.R defaults
+paths:
+  # Uncomment and edit to override
+  # data_raw: "/custom/path/to/raw/data"
+  # outputs: "/custom/path/to/outputs"

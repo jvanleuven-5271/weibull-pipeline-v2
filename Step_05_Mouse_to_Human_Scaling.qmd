@@ -1,0 +1,390 @@
+---
+title: "Step 05 - Mouse to Human Scaling"
+author: "Jason van Leuven"
+date: "2025-10-25"
+format: pdf
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# 
+
+# 1. Introduction
+
+This notebook operationalises allometric scaling to translate mouse-derived healing dynamics into human-equivalent time. We use the weekly transition probabilities from Step 04 as the starting point, then apply biologically plausible time dilation via mass-based exponents to obtain human-scale survival functions and event-time summaries. The intent is pragmatic: produce human-ready inputs that remain traceable back to the fitted Weibull parameters and cohort definitions established earlier.
+
+Mouse experiments provide clean experimental contrasts, but the absolute timing of healing and clearance differs between species. Allometric arguments suggest characteristic biological time scales increase with body mass according to a power law, so a scaling factor of the form $t_{\text{human}} = c \cdot t_{\text{mouse}}^\alpha$ can approximate between-species timing. Here, we apply a calibrated choice of $(\alpha)$ and intercept $(c)$ so that scaled curves preserve rank order, hazard shape, and clinically meaningful medians.
+
+What this step does:
+
+-   Ingest cohort and treatment specific weekly transition probabilities produced in Step 04.
+
+-   Construct discrete survival functions $(S(t))$ for healing and clearance on the mouse scale.
+
+-   Apply allometric time scaling to obtain human-equivalent survival functions and weekly transition probabilities.
+
+-   Compute human-scale median times $(t_{50})$ (and optionally other quantiles) for both processes.
+
+-   Write both unscaled and scaled outputs to $outputs/$for downstream visualisation and reporting in Step 06.
+
+**Scope and conventions.**
+
+-   We treat closure and clearance as parallel, semi-independent processes with the same scaling template but potentially different parameter values.
+
+-   All scaling parameters are surfaced explicitly and written to file, enabling reproducibility and later sensitivity analysis.
+
+-   No figures are produced here to keep the step computational.
+
+-   All validation plots, CIs, and presentation graphics are deferred to Step 06.
+
+**Inputs:** `outputs/weekly_transitions_closure.csv` - `outputs/weekly_transitions_clearance.csv`
+
+**Primary outputs:** `outputs/km_curves_scaled_fixed.csv` and `outputs/km_medians_scaled_fixed.csv` for human-equivalent curves and medians. - Matching unscaled mouse reference tables for audit and comparison.
+
+Together, these deliverables bridge fitted mouse kinetics and human-facing summaries that can be interrogated visually and statistically in Step 06, and subsequently used for calibration in Step 07.
+
+------------------------------------------------------------------------
+
+# 2. Setup and Inputs
+
+
+```{r setup_infrastructure}
+# Load V2 Infrastructure
+source("config/paths.R")
+source("src/R/utils.R")
+source("src/R/data_validation.R")
+source("src/R/logging.R")
+
+# Get standardized paths
+paths <- get_project_paths()
+
+# Setup logging
+setup_logging(log_dir = paths$logs, log_level = "INFO")
+
+# Load required packages
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(glue)
+})
+
+log_info("=", paste(rep("=", 69), collapse = ""))
+log_info("Step_05_Mouse_to_Human_Scaling")
+log_info("=", paste(rep("=", 69), collapse = ""))
+```
+
+------------------------------------------------------------------------
+
+```{r setup, echo=TRUE}
+library(tidyverse)
+library(readr)
+library(glue)
+
+# --- Paths ---
+# Using paths from get_project_paths()
+# output_path replaced by paths$outputs
+dir.create(output_path, showWarnings = FALSE, recursive = TRUE)
+
+closure_weekly_file   <- file.path(paths$outputs, "weekly_transitions_closure.csv")
+clearance_weekly_file <- file.path(paths$outputs, "weekly_transitions_clearance.csv")
+
+closure_weekly   <- read_csv(closure_weekly_file, show_col_types = FALSE)
+clearance_weekly <- read_csv(clearance_weekly_file, show_col_types = FALSE)
+
+cat(glue("Loaded weekly transitions: closure = {nrow(closure_weekly)}, clearance = {nrow(clearance_weekly)}\n"))
+```
+
+------------------------------------------------------------------------
+
+# 3. Define Scaling Parameters
+
+The time-scale relationship between species follows an **allometric law**:
+
+$$ T_{human} = T_{mouse} \times \left( \frac{M_{human}}{M_{mouse}} \right)^\alpha $$
+
+where:
+
+-   $M_{mouse}$ = 0.0173 kg (average weight of the mice used for this experiment)\
+-   $M_{human}$ = 80 kg ( \~ average weight of an Australian)\
+-   $\alpha = 0.25$ (typical biological time exponent)
+
+This gives an approximate scale factor of $~8.25x$ from mouse to human time.
+
+```{r parameters, echo=TRUE}
+# --- Body mass and allometric parameters ---
+Mm <- 0.0173    # kg (mouse mass)
+Mh <- 80        # kg (human mass)
+alpha <- 0.25   # exponent for biological time scaling
+mass_scale <- (Mh / Mm)^alpha   # ~= 8.25
+
+splint_factor <- 1.0             # optional correction factor
+apply_allometry_to_clearance <- FALSE
+
+cat(glue("Allometric time-scale factor: {round(mass_scale, 2)}x (mouse -> human)\n"))
+```
+
+------------------------------------------------------------------------
+
+# 4. Convert Weekly Probabilities to Survival (S)
+
+For each group, survival S(t) is computed as the cumulative product of $(1 - p)$, where p represents the weekly probability of closure or clearance.
+
+```{r survival, echo=TRUE}
+to_km <- function(df) {
+  df %>%
+    arrange(cohort, treatment_group, week) %>%
+    group_by(cohort, treatment_group) %>%
+    mutate(S = cumprod(1 - p)) %>%
+    ungroup()
+}
+
+km_closure   <- to_km(closure_weekly)   %>% mutate(type = "closure")
+km_clearance <- to_km(clearance_weekly) %>% mutate(type = "clearance")
+
+cat("Converted weekly probabilities to cumulative survival.\n")
+```
+
+------------------------------------------------------------------------
+
+# 5. Apply Allometric Scaling to Time
+
+All wound closure times are multiplied by the mass-based scale factor to obtain human-equivalent weeks.\
+Bacterial clearance may optionally remain unscaled due to weaker dependence on tissue repair kinetics.
+
+```{r scaling, echo=TRUE}
+km_closure <- km_closure %>%
+  mutate(week_h = week * mass_scale * splint_factor)
+
+km_clearance <- km_clearance %>%
+  mutate(week_h = if (apply_allometry_to_clearance) week * mass_scale else week)
+
+km_both <- bind_rows(km_closure, km_clearance)
+
+cat(glue("Applied scaling - closure scaled, clearance {ifelse(apply_allometry_to_clearance, 'scaled', 'unscaled')}\n"))
+```
+
+------------------------------------------------------------------------
+
+# 6. Visualize Scaling Transformation
+
+```{r scaling_visualizations, fig.width=14, fig.height=10}
+cat("\nSTEP 05A - SCALING VISUALIZATIONS\n============================\n")
+
+log_info("Generating mouse-to-human scaling diagnostic plots")
+
+library(ggplot2)
+library(patchwork)
+
+# Create side-by-side comparison: mouse time vs human time
+km_comparison <- km_both %>%
+  select(cohort, treatment_group, type, week, week_h, S) %>%
+  pivot_longer(cols = c(week, week_h), names_to = "timescale", values_to = "time") %>%
+  mutate(timescale = recode(timescale, 
+                            week = "Mouse Time (weeks)", 
+                            week_h = "Human Time (weeks)"))
+
+p_scaling_closure <- km_comparison %>%
+  filter(type == "closure") %>%
+  ggplot(aes(x = time, y = S, colour = treatment_group, linetype = timescale)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~ cohort + treatment_group, ncol = 3) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11),
+    strip.text = element_text(face = "bold", size = 10),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(
+    title = "A. Allometric Scaling Effect on Wound Closure",
+    subtitle = sprintf("Solid = mouse time, Dashed = human time (%.2fx scale factor)", mass_scale),
+    x = "Time (weeks)",
+    y = "Survival S(t) - Proportion Unhealed",
+    colour = "Treatment",
+    linetype = "Timescale"
+  )
+
+p_scaling_clearance <- km_comparison %>%
+  filter(type == "clearance") %>%
+  ggplot(aes(x = time, y = S, colour = treatment_group, linetype = timescale)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~ cohort + treatment_group, ncol = 3) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11),
+    strip.text = element_text(face = "bold", size = 10),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  ) +
+  scale_y_log10() +
+  labs(
+    title = "B. Allometric Scaling Effect on Bacterial Clearance",
+    subtitle = ifelse(apply_allometry_to_clearance, 
+                     sprintf("Solid = mouse time, Dashed = human time (%.2fx scale factor)", mass_scale),
+                     "No scaling applied to clearance (bacterial kinetics)"),
+    x = "Time (weeks)",
+    y = "Survival S(t) - Proportion Uncleared (log scale)",
+    colour = "Treatment",
+    linetype = "Timescale"
+  )
+
+p_scaling_closure
+p_scaling_clearance
+
+# NEW: Median time comparison
+median_comparison <- allometry_summary %>%
+  select(type, cohort, treatment_group, mouse_median_week, human_median_week) %>%
+  pivot_longer(cols = c(mouse_median_week, human_median_week), 
+               names_to = "timescale", 
+               values_to = "median_weeks") %>%
+  mutate(timescale = recode(timescale,
+                            mouse_median_week = "Mouse",
+                            human_median_week = "Human"))
+
+p_median_comparison <- ggplot(median_comparison, 
+                              aes(x = treatment_group, y = median_weeks, fill = timescale)) +
+  geom_bar(stat = "identity", position = "dodge", alpha = 0.8) +
+  geom_text(aes(label = sprintf("%.1f", median_weeks)), 
+            position = position_dodge(width = 0.9), 
+            vjust = -0.5, size = 3) +
+  facet_grid(type ~ cohort, scales = "free") +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11),
+    strip.text = element_text(face = "bold", size = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold")
+  ) +
+  labs(
+    title = "C. Median Time to Event: Mouse vs Human Timescales",
+    subtitle = "Numbers above bars show median weeks (t₅₀)",
+    x = "Treatment Group",
+    y = "Median Weeks to Event",
+    fill = "Timescale"
+  )
+
+p_median_comparison
+
+# NEW: Scaling factor visualization
+scaling_params <- tibble(
+  parameter = c("Mouse mass (kg)", "Human mass (kg)", "Mass ratio", 
+                "Allometric exponent (alpha)", "Time scale factor"),
+  value = c(Mm, Mh, Mh/Mm, alpha, mass_scale)
+)
+
+p_scaling_params <- ggplot(scaling_params, aes(x = parameter, y = value)) +
+  geom_bar(stat = "identity", fill = "#0073C2FF", alpha = 0.8) +
+  geom_text(aes(label = sprintf("%.4f", value)), vjust = -0.5, size = 4, fontface = "bold") +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.major.x = element_blank()
+  ) +
+  labs(
+    title = "D. Allometric Scaling Parameters",
+    subtitle = sprintf("Formula: T_human = T_mouse x (M_human/M_mouse)^alpha = T_mouse x %.2f", mass_scale),
+    x = "",
+    y = "Value"
+  )
+
+p_scaling_params
+
+log_info("Scaling diagnostic plots generated")
+
+cat("Scaling visualization plots generated.\n")
+```
+
+------------------------------------------------------------------------
+
+# 7. Compute Median Event Times (t₅₀)
+
+Median survival time (t₅₀) corresponds to the time when S = 0.5, interpolated linearly.
+
+```{r medians, echo=TRUE}
+median_t50 <- km_both %>%
+  group_by(type, cohort, treatment_group) %>%
+  summarise(
+    median_week_h = {
+      x <- S; y <- week_h
+      if (all(is.na(x)) || min(x, na.rm = TRUE) > 0.5) NA_real_
+      else approx(x = x, y = y, xout = 0.5, ties = "ordered")$y
+    },
+    .groups = "drop"
+  ) %>%
+  arrange(type, cohort, treatment_group)
+
+write_csv(median_t50, file.path(paths$outputs, "km_medians_scaled_fixed.csv"))
+cat("Saved median summary -> km_medians_scaled_fixed.csv\n")
+```
+
+------------------------------------------------------------------------
+
+# 8. Save Full Curves and Summary Tables
+
+```{r save_outputs, echo=TRUE}
+write_csv(km_both, file.path(paths$outputs, "km_curves_scaled_fixed.csv"))
+cat("Saved scaled KM curves -> km_curves_scaled_fixed.csv\n")
+
+# Allometry summary
+allometry_summary <- median_t50 %>%
+  mutate(
+    scale_factor = if_else(type == "closure", mass_scale, 1),
+    mouse_median_week = median_week_h / scale_factor,
+    human_median_week = median_week_h,
+    notes = case_when(
+      type == "closure" ~ "Allometric scaling + splint correction applied",
+      type == "clearance" ~ "Unscaled (no splint)",
+      TRUE ~ "n/a"
+    )
+  )
+
+write_csv(allometry_summary, file.path(paths$outputs, "allometry_summary.csv"))
+cat("Saved allometry summary -> allometry_summary.csv\n")
+```
+
+------------------------------------------------------------------------
+
+# 9. Console Summary
+
+```{r summary_console, echo=TRUE}
+cat("\nReadable summary of scaled median times (human-equivalent weeks):\n")
+allometry_summary %>%
+  mutate(
+    median_label = ifelse(is.na(human_median_week),
+                          "not reached <= horizon",
+                          sprintf("%.1f", human_median_week))
+  ) %>%
+  select(type, cohort, treatment_group, median_label, notes) %>%
+  print(n = Inf)
+```
+
+------------------------------------------------------------------------
+
+**Outputs from this step:**\
+- `km_curves_scaled_fixed.csv` - survival curves (scaled and unscaled)\
+- `km_medians_scaled_fixed.csv` - median times to event\
+- `allometry_summary.csv` - summary table for mouse -\> human scaling
+
+These outputs are used directly in Step 06 - KM Visualisation and Validation.
+
+**Contextual note:**\
+Allometric translation sits at the intersection of physiology and model pragmatism. The logic is not that mouse and human wounds behave identically, but that the rate-controlling biological processes such as tissue regeneration, angiogenesis, and microbial clearance, scale roughly with metabolic time. Translating fitted survival curves through this scaling lens allows the model to preserve internal consistency while aligning better with observed human healing horizons. It also provides a transparent basis for later calibration against human data, handled formally in Step 07.
+
+In short, Step 05 completes the analytical bridge: it takes empirically fitted, mechanistic curves from controlled experiments and re-expresses them in units that make sense for decision-modelling in humans.
+
+------------------------------------------------------------------------
+
+*References:*
+
+-   Wei, X., et al. (2017). *Allometric scaling of skin thickness, elasticity, viscoelasticity to mass for micro-medical device translation.* *Journal of the Mechanical Behavior of Biomedical Materials, 68*, 303-310.\
+-   Cukjati, D., et al. (2001). *A reliable method of determining wound healing rate.* *Medical and Biological Engineering and Computing, 39*(2), 263-271.\
+-   West, G. B., Brown, J. H., & Enquist, B. J. (1997). *A general model for the origin of allometric scaling laws in biology.* *Science, 276*(5309), 122-126.
